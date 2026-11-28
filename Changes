@@ -1,0 +1,19 @@
+Revision history for Perl distribution Math-Fractal-Noisemaker
+
+1.000
+    - Initial pure-Perl software shader runtime for the Noisemaker catalog,
+      targeting Perl 5.22+ using core modules only.
+    - Pure-Perl GLSL front end and offline transpiler producing bundled
+      kernels for offline CPU rendering with float32-faithful arithmetic,
+      half-float render targets, uint32 wraparound, derivatives, and texture
+      sampling.
+    - Noisemaker DSL tokenizer, parser, validator, and compiler
+      (Math::Fractal::Noisemaker::DSL) plus multi-pass graph runner, 3D
+      mesh rendering, and stateful simulation support.
+    - Synchronous output sink manager and bounded frame export queue
+      (Math::Fractal::Noisemaker::SinkManager, FrameExportQueue,
+      CpuFrameExportAdapter).
+    - Command-line renderer (bin/make-noise) and PNG encoder/decoder
+      (Math::Fractal::Noisemaker::PNG).
+    - Standalone export-kit support and distribution packaging via
+      ExtUtils::MakeMaker.
