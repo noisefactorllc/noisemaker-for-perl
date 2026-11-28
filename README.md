@@ -126,9 +126,10 @@ Normal installation tests skip the external reference when unavailable.
 `RELEASE_TESTING=1` makes a missing reference a failure. Every push tests the
 source and the `make disttest` distribution on Linux Perl 5.22/5.42 and macOS
 Perl 5.42. The weekly run and manual dispatch also run the pinned parity tests
-and the whole-port summary on Linux and on Windows (Strawberry Perl 5.42), and
-only then dispatch export-kit publication, once per commit. 32-bit Perl and
-alternative floating-point configurations are not covered.
+and the whole-port summary on Linux, on Windows (Strawberry Perl 5.42), and on
+a native i386 32-bit build of Perl 5.44 (with 4-byte pointers and integers),
+and only then dispatch export-kit publication, once per commit. Alternative
+floating-point configurations are not covered.
 
 ## Regenerating the bundle
 
