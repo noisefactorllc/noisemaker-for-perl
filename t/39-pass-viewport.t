@@ -98,7 +98,7 @@ sub preset {
     my $dest = preset(2, 2, 7);
     Math::Fractal::Noisemaker::Renderer::_restore_pass_backdrop(
         { clear => 1 }, $dest, preset(2, 2, 9));
-    ok(!grep { $_ != 0 } @{ $dest->data }, 'declared clear starts transparent black');
+    ok((!grep { $_ != 0 } @{ $dest->data }), 'declared clear starts transparent black');
 
     $dest = preset(2, 2, 7);
     my $previous = preset(2, 2, 3);
@@ -110,7 +110,7 @@ sub preset {
     $dest = preset(2, 2, 7);
     Math::Fractal::Noisemaker::Renderer::_restore_pass_backdrop(
         { clear => 0 }, $dest, preset(3, 2, 3));
-    ok(!grep { $_ != 0 } @{ $dest->data },
+    ok((!grep { $_ != 0 } @{ $dest->data }),
         'a previous surface of a different shape restores as a clear');
 }
 
