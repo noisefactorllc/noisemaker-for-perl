@@ -12,6 +12,7 @@ use strict;
 use B ();
 use warnings;
 use Exporter 'import';
+use List::Util qw(min max);
 
 use Math::Fractal::Noisemaker::Surface;
 use Math::Fractal::Noisemaker::Runtime;
@@ -98,18 +99,35 @@ sub blend_pass_output {
     }
 }
 
+# An authored pass viewport scopes the pixel loop to the viewport's box on the
+# destination (cpu's runPass/runCanonicalMrtPass viewport handling): authored
+# y=0 addresses the bottom row of the presented image, so the top-down row
+# range is [height - y - h, height - y) and the column range is [x, x + w),
+# clamped to the attachment. Passes without a viewport cover every pixel.
+sub _viewport_range {
+    my ($viewport, $width, $height) = @_;
+    return (0, $height, 0, $width) unless $viewport;
+    return (
+        max(0, $height - $viewport->{y} - $viewport->{h}),
+        min($height, $height - $viewport->{y}),
+        max(0, $viewport->{x}),
+        min($width, $viewport->{x} + $viewport->{w}),
+    );
+}
+
 sub run_pass {
-    my ($kernel, $ctx, $width, $height) = @_;
-    my $surf = Math::Fractal::Noisemaker::Surface->new($width, $height);
+    my ($kernel, $ctx, $width, $height, $viewport, $destination) = @_;
+    my $surf = defined $destination ? $destination : Math::Fractal::Noisemaker::Surface->new($width, $height);
     my $data = $surf->data;
     my $out  = [0.0, 0.0, 0.0, 0.0];
     my $fw   = 0.0 + $width;
     my $fh   = 0.0 + $height;
     $ctx->{resolution} = [$fw, $fh] unless defined $ctx->{resolution};
-    for my $y (0 .. $height - 1) {
+    my ($row_start, $row_end, $col_start, $col_end) = _viewport_range($viewport, $width, $height);
+    for (my $y = $row_start; $y < $row_end; $y++) {
         my $fy   = $height - $y - 0.5;
         my $base = $y * $width * 4;
-        for my $x (0 .. $width - 1) {
+        for (my $x = $col_start; $x < $col_end; $x++) {
             my $fx = $x + 0.5;
             $ctx->{frag_coord} = [$fx, $fy, 0.0, 1.0];
             $ctx->{uv}         = [_f32($fx / $fw), _f32($fy / $fh)];
@@ -125,7 +143,7 @@ sub run_pass {
 # components per output into one scratch array; every destination shares the
 # same pixel loop and therefore must have identical dimensions.
 sub run_pass_mrt {
-    my ($kernel, $ctx, $destinations) = @_;
+    my ($kernel, $ctx, $destinations, $viewport) = @_;
     die "MRT pass requires at least one destination\n" unless @$destinations;
     my ($width, $height) = ($destinations->[0]->width, $destinations->[0]->height);
     for my $surface (@$destinations) {
@@ -136,9 +154,10 @@ sub run_pass_mrt {
     my $fw = 0.0 + $width;
     my $fh = 0.0 + $height;
     $ctx->{resolution} = [$fw, $fh];
-    for my $y (0 .. $height - 1) {
+    my ($row_start, $row_end, $col_start, $col_end) = _viewport_range($viewport, $width, $height);
+    for (my $y = $row_start; $y < $row_end; $y++) {
         my $fy = $height - $y - 0.5;
-        for my $x (0 .. $width - 1) {
+        for (my $x = $col_start; $x < $col_end; $x++) {
             my $fx = $x + 0.5;
             $ctx->{frag_coord} = [$fx, $fy, 0.0, 1.0];
             $ctx->{uv} = [_f32($fx / $fw), _f32($fy / $fh)];
@@ -160,8 +179,8 @@ sub run_pass_mrt {
 # like the GPU); each real pixel then replays with FINE derivatives selected
 # by its parity.
 sub run_pass_deriv {
-    my ($kernel, $ctx, $width, $height) = @_;
-    my $surf = Math::Fractal::Noisemaker::Surface->new($width, $height);
+    my ($kernel, $ctx, $width, $height, $viewport, $destination) = @_;
+    my $surf = defined $destination ? $destination : Math::Fractal::Noisemaker::Surface->new($width, $height);
     my $data = $surf->data;
     my $rt   = $ctx->{rt};
     my $fw   = 0.0 + $width;
@@ -182,9 +201,10 @@ sub run_pass_deriv {
     };
 
     my (%lane_cache, %diff_cache);
-    for my $y (0 .. $height - 1) {
+    my ($row_start, $row_end, $col_start, $col_end) = _viewport_range($viewport, $width, $height);
+    for (my $y = $row_start; $y < $row_end; $y++) {
         my $fy = $height - $y - 0.5;
-        for my $x (0 .. $width - 1) {
+        for (my $x = $col_start; $x < $col_end; $x++) {
             my $fx      = $x + 0.5;
             my $pixel_x = $x;
             my $pixel_y = $height - 1 - $y;    # bottom-left pixel row

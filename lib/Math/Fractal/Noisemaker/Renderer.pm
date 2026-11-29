@@ -536,17 +536,18 @@ sub _effect_bindings {
 }
 
 sub _texture_dimension {
-    my ($spec, $axis, $params, $width, $height, $resources) = @_;
+    my ($spec, $axis, $params, $width, $height, $resources, $min) = @_;
+    $min = 1 unless defined $min;
     my $fallback = $axis eq 'width' ? $width : $height;
     return $fallback if !defined $spec || (!ref $spec && $spec =~ /\A(?:input|screen|auto|resolution|100%)\z/);
     if (!ref $spec && $spec =~ /\A\d+(?:\.\d+)?%\z/) {
         (my $percent = $spec) =~ s/%\z//;
         my $value = int($fallback * $percent / 100 + 0.5);
-        return $value > 0 ? $value : 1;
+        return $value > $min ? $value : $min;
     }
     if (!ref $spec) {
         my $value = int($spec + 0.5);
-        return $value > 0 ? $value : 1;
+        return $value > $min ? $value : $min;
     }
     if (ref $spec eq 'HASH' && exists $spec->{inputOverride}) {
         my $input = _texture_surface(($resources || {})->{ $spec->{inputOverride} });
@@ -569,7 +570,7 @@ sub _texture_dimension {
             if $has_transform && !defined $params->{ $spec->{param} } && defined $spec->{default};
         $value = 64 unless defined $value;
         $value = int($value + 0.5);
-        return $value > 0 ? $value : 1;
+        return $value > $min ? $value : $min;
     }
     if (ref $spec eq 'HASH' && exists $spec->{screenDivide}) {
         my $divisor = defined $params->{ $spec->{screenDivide} }
@@ -577,7 +578,7 @@ sub _texture_dimension {
             : defined $spec->{default} ? $spec->{default} : 1;
         $divisor = 1 unless defined $divisor && $divisor > 0;
         my $value = int(($fallback + $divisor - 1) / $divisor);
-        return $value > 0 ? $value : 1;
+        return $value > $min ? $value : $min;
     }
     if (ref $spec eq 'HASH' && exists $spec->{scale}) {
         my $value = int($fallback * $spec->{scale});
@@ -586,7 +587,7 @@ sub _texture_dimension {
             $value = $clamp->{min} if defined $clamp->{min} && $value < $clamp->{min};
             $value = $clamp->{max} if defined $clamp->{max} && $value > $clamp->{max};
         }
-        return $value > 0 ? $value : 1;
+        return $value > $min ? $value : $min;
     }
     die "Unsupported canonical texture dimension\n";
 }
@@ -600,16 +601,44 @@ sub _destination {
         return $surface;
     }
     my $spec = ($eff->{textures} || {})->{$name} || {};
-    my $viewport = ($pass || {})->{viewport} || {};
-    my $dest_width  = _texture_dimension(
-        $viewport->{w} // $viewport->{width} // $spec->{width},
-        'width', $params, $width, $height, $resources,
-    );
-    my $dest_height = _texture_dimension(
-        $viewport->{h} // $viewport->{height} // $spec->{height},
-        'height', $params, $width, $height, $resources,
-    );
+    my $dest_width  = _texture_dimension($spec->{width}, 'width', $params, $width, $height, $resources);
+    my $dest_height = _texture_dimension($spec->{height}, 'height', $params, $width, $height, $resources);
     return Math::Fractal::Noisemaker::Surface->new($dest_width, $dest_height);
+}
+
+# Resolves an authored pass viewport to attachment pixels (cpu's
+# passViewportBox). Authored y=0 addresses the bottom row of the presented
+# image; omitted and zero origins resolve to 0, so the origin dimensions
+# accept a minimum of 0.
+sub _pass_viewport_box {
+    my ($pass, $width, $height, $params, $render_width, $render_height) = @_;
+    my $spec = ref $pass eq 'HASH' ? $pass->{viewport} : undef;
+    return undef unless ref $spec eq 'HASH';
+    my $x = defined $spec->{x}
+        ? _texture_dimension($spec->{x}, 'width', $params, $render_width, $render_height, undef, 0) : 0;
+    my $y = defined $spec->{y}
+        ? _texture_dimension($spec->{y}, 'height', $params, $render_width, $render_height, undef, 0) : 0;
+    my $w = defined $spec->{w} ? _texture_dimension($spec->{w}, 'width', $params, $render_width, $render_height)
+        : defined $spec->{width} ? _texture_dimension($spec->{width}, 'width', $params, $render_width, $render_height)
+        : $width;
+    my $h = defined $spec->{h} ? _texture_dimension($spec->{h}, 'height', $params, $render_width, $render_height)
+        : defined $spec->{height} ? _texture_dimension($spec->{height}, 'height', $params, $render_width, $render_height)
+        : $height;
+    return { x => $x, y => $y, w => $w, h => $h };
+}
+
+# A pass declaring `clear` starts its attachments transparent black, matching
+# the render-pass colour loadOp (cpu's restorePassBackdrop); otherwise the
+# previous attachment contents restore so scatter and mesh writes accumulate
+# across iterations. A previous surface of a different shape restores as a
+# clear, as before.
+sub _restore_pass_backdrop {
+    my ($pass, $destination, $previous) = @_;
+    if ($pass->{clear}) { $destination->clear }
+    elsif (defined $previous && @{ $previous->data } == @{ $destination->data }) {
+        @{ $destination->data } = @{ $previous->data };
+    }
+    else { $destination->clear }
 }
 
 sub _format_for {
@@ -1148,8 +1177,7 @@ sub _run_state_once {
                 die "Missing CPU mesh adapter \"$state->{effect_id}:$pass->{program}\"\n"
                     unless ref $adapter eq 'CODE';
                 my $previous = _texture_surface($state->{attachments}{ $output_names[0] });
-                @{ $destinations[0]->data } = @{ $previous->data }
-                    if defined $previous && @{ $previous->data } == @{ $destinations[0]->data };
+                _restore_pass_backdrop($pass, $destinations[0], $previous);
                 $adapter->({
                     pass            => $pass,
                     inputs          => \%textures,
@@ -1167,8 +1195,7 @@ sub _run_state_once {
                     ? $group_resources->{ $output_names[0] }
                     : $state->{attachments}{ $output_names[0] };
                 $previous = _texture_surface($previous);
-                @{ $destinations[0]->data } = @{ $previous->data }
-                    if defined $previous && @{ $previous->data } == @{ $destinations[0]->data };
+                _restore_pass_backdrop($pass, $destinations[0], $previous);
                 $draw_op->({
                     pass        => $pass,
                     uniforms    => $pass_uniforms,
@@ -1182,6 +1209,24 @@ sub _run_state_once {
                 my $adapter = Math::Fractal::Noisemaker::Adapters::get_adapter(
                     $state->{effect_id}, $pass->{program});
                 $kernel = $adapter->($runtime, $compiled) if $adapter;
+                # A pass with an authored viewport renders only inside its box
+                # on the full-size destination (cpu's passViewportBox). The box
+                # defaults its extent to the destination's own size for MRT
+                # passes and to the render size for single-output passes; the
+                # destination restores its backdrop first (transparent black
+                # when the pass declares clear) so pixels outside the box keep
+                # the previous attachment contents.
+                my $mrt_path = $compiled_chain ? $is_mrt : @destinations > 1;
+                my $viewport_box = _pass_viewport_box($pass,
+                    $mrt_path ? $destinations[0]->width  : $width,
+                    $mrt_path ? $destinations[0]->height : $height,
+                    $state->{params}, $width, $height);
+                if ($viewport_box) {
+                    for my $index (0 .. $#destinations) {
+                        _restore_pass_backdrop($pass, $destinations[$index],
+                            _texture_surface($resources{ $output_names[$index] }));
+                    }
+                }
                 my $ctx = Math::Fractal::Noisemaker::Ctx->new(
                     rt         => $runtime,
                     uniforms   => $pass_uniforms,
@@ -1191,13 +1236,14 @@ sub _run_state_once {
                     seed       => $seed,
                     blank      => $blank,
                 );
-                if ($compiled_chain ? $is_mrt : @destinations > 1) {
-                    run_pass_mrt($kernel, $ctx, \@destinations);
+                if ($mrt_path) {
+                    run_pass_mrt($kernel, $ctx, \@destinations, $viewport_box);
+                }
+                elsif ($compiled->{uses_derivatives}) {
+                    run_pass_deriv($kernel, $ctx, $dest_width, $dest_height, $viewport_box, $destinations[0]);
                 }
                 else {
-                    $destinations[0] = $compiled->{uses_derivatives}
-                        ? run_pass_deriv($kernel, $ctx, $dest_width, $dest_height)
-                        : run_pass($kernel, $ctx, $dest_width, $dest_height);
+                    run_pass($kernel, $ctx, $dest_width, $dest_height, $viewport_box, $destinations[0]);
                 }
             }
             for my $index (0 .. $#destinations) {
