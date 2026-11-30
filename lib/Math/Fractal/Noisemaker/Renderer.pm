@@ -177,6 +177,23 @@ sub _choice_value {
     return _finite_number($choice) ? $choice : undef;
 }
 
+# A string parameter with declared choices accepts a choice key (bare or after
+# the final dot) or an already-canonical choice value, matching the reference
+# EffectDefinition.normalizeValue contract for string dropdowns.
+sub _string_choice_value {
+    my ($spec, $value) = @_;
+    return undef if !defined $value || ref $value || ref $spec->{choices} ne 'HASH';
+    my $choices = $spec->{choices};
+    my $key = $value =~ /\./ ? (split /\./, $value, -1)[-1] : $value;
+    if (exists $choices->{$key} && defined $choices->{$key} && !ref $choices->{$key}) {
+        return $choices->{$key};
+    }
+    for my $candidate (values %$choices) {
+        return $value if defined $candidate && !ref $candidate && $candidate eq $value;
+    }
+    return undef;
+}
+
 sub _coerce {
     my ($spec, $value, $double_precision) = @_;
     my $t = $spec->{type} || '';
@@ -191,6 +208,10 @@ sub _coerce {
     if ($t =~ /\A(?:float|int|enum|member|palette)\z/
         && defined $value && !looks_like_number($value)) {
         my $choice = _choice_value($spec, $value);
+        $value = $choice if defined $choice;
+    }
+    if ($t eq 'string' && defined $value && !ref $value && ref $spec->{choices} eq 'HASH') {
+        my $choice = _string_choice_value($spec, $value);
         $value = $choice if defined $choice;
     }
     if ($t eq 'color') {
@@ -391,6 +412,15 @@ sub _validate_parameters {
         }
         elsif ($type eq 'string') {
             $bad->('expected a string') if ref $value;
+            if (ref $spec->{choices} eq 'HASH') {
+                my $choice = _string_choice_value($spec, $value);
+                if (!defined $choice) {
+                    my @names = sort grep { defined $spec->{choices}{$_} && !ref $spec->{choices}{$_} }
+                        keys %{ $spec->{choices} };
+                    $bad->('expected a named choice'
+                        . (@names ? '; choices: ' . join(', ', @names) : ''));
+                }
+            }
         }
         elsif ($type eq 'surface') {
             $bad->('bind surfaces in the inputs hash, not the parameters hash');

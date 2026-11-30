@@ -147,4 +147,77 @@ for my $case ([1, [51, 102, 153, 255]], [undef, [51, 102, 153, 255]], [0.8, [41,
     is($landscape{voxel}, $landscape{1}, 'a named filtering choice selects its value');
 }
 
+# GAP-036: string parameters declaring choices validate values and normalize
+# choice keys (bare or dotted) to their canonical choice values, matching the
+# reference EffectDefinition.normalizeValue contract.
+{
+    my $text_meta = Math::Fractal::Noisemaker::Renderer::meta()->{effects}{'filter/text'};
+    my $font_spec = $text_meta->{params}{font};
+    my $justify_spec = $text_meta->{params}{justify};
+    my $body_spec = $text_meta->{params}{text};
+
+    for my $case (
+        [$font_spec, 'sansSerif', 'sans-serif', 'bare font choice key normalizes'],
+        [$font_spec, 'font.sansSerif', 'sans-serif', 'dotted font choice key normalizes'],
+        [$font_spec, 'nunito', 'Nunito', 'nunito choice key normalizes to Nunito'],
+        [$font_spec, 'Nunito', 'Nunito', 'canonical Nunito value is preserved'],
+        [$font_spec, 'sans-serif', 'sans-serif', 'canonical sans-serif value is preserved'],
+        [$justify_spec, 'justify.center', 'center', 'dotted justify choice key normalizes'],
+        [$justify_spec, 'left', 'left', 'bare justify choice key normalizes'],
+        [$body_spec, 'font.sansSerif', 'font.sansSerif', 'non-choice string parameter stays verbatim'],
+    ) {
+        is(Math::Fractal::Noisemaker::Renderer::_coerce($case->[0], $case->[1]),
+            $case->[2], $case->[3]);
+    }
+
+    my $text_inputs = { inputTex => $base, textTex => $base };
+    for my $params (
+        { text => 'hi', font => 'Nunito', justify => 'center' },
+        { text => 'hi', font => 'sansSerif', justify => 'left' },
+        { text => 'hi', font => 'font.sansSerif', justify => 'justify.right' },
+        { text => 'hi', font => 'sans-serif', justify => 'center', style => 'italic' },
+    ) {
+        my $out = eval { render_effect('filter/text', $params, $text_inputs, width => 4, height => 4) };
+        ok($out, 'direct render_effect accepts valid filter/text string choices') or diag($@);
+    }
+
+    for my $case (
+        ['invalid justify', { text => 'hi', justify => 'bogus' }, qr/Invalid parameter 'justify' for filter\/text:.*choice/],
+        ['dotted invalid justify', { text => 'hi', justify => 'justify.bogus' }, qr/Invalid parameter 'justify' for filter\/text:.*choice/],
+        ['empty justify', { text => 'hi', justify => '' }, qr/Invalid parameter 'justify' for filter\/text:.*choice/],
+        ['invalid font', { text => 'hi', font => 'bogus' }, qr/Invalid parameter 'font' for filter\/text:.*choice/],
+        ['dotted canonical font value', { text => 'hi', font => 'font.Nunito' }, qr/Invalid parameter 'font' for filter\/text:.*choice/],
+        ['trailing dot font', { text => 'hi', font => 'font.' }, qr/Invalid parameter 'font' for filter\/text:.*choice/],
+        ['empty font', { text => 'hi', font => '' }, qr/Invalid parameter 'font' for filter\/text:.*choice/],
+        ['arrayref font', { text => 'hi', font => [] }, qr/Invalid parameter 'font' for filter\/text: expected a string/],
+    ) {
+        my @warnings;
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
+        my $ok = eval { render_effect('filter/text', $case->[1], $text_inputs, width => 4, height => 4); 1 };
+        ok(!$ok, "direct filter/text rejects $case->[0]");
+        like($@, $case->[2], "direct filter/text error for $case->[0]");
+        is_deeply(\@warnings, [], "direct filter/text $case->[0] emits no Perl warnings");
+    }
+
+    for my $dsl (
+        "search synth, filter\nsolid().text(text: \"hi\", font: \"sansSerif\", justify: \"left\").write(o0)\nrender(o0)",
+        "search synth, filter\nsolid().text(text: \"hi\", font: font.sansSerif, justify: justify.center).write(o0)\nrender(o0)",
+        "search synth, filter\nsolid().text(text: \"hi\", font: \"Nunito\", justify: \"right\").write(o0)\nrender(o0)",
+    ) {
+        my $out = eval { render_dsl($dsl, width => 4, height => 4, external_textures => { textTex => $base }) };
+        ok($out, 'render_dsl accepts valid filter/text string choices') or diag($@);
+    }
+
+    for my $case (
+        ['quoted invalid justify', "search synth, filter\nsolid().text(text: \"hi\", justify: \"bogus\").write(o0)\nrender(o0)", qr/Invalid parameter 'justify' for filter\/text:.*choice/],
+        ['quoted invalid font', "search synth, filter\nsolid().text(text: \"hi\", font: \"bogus\").write(o0)\nrender(o0)", qr/Invalid parameter 'font' for filter\/text:.*choice/],
+        ['bare invalid font', "search synth, filter\nsolid().text(text: \"hi\", font: bogus).write(o0)\nrender(o0)", qr/Invalid parameter 'font' for filter\/text:.*choice/],
+        ['dotted invalid justify', "search synth, filter\nsolid().text(text: \"hi\", justify: justify.bogus).write(o0)\nrender(o0)", qr/Invalid parameter 'justify' for filter\/text:.*choice/],
+    ) {
+        my $ok = eval { render_dsl($case->[1], width => 4, height => 4, external_textures => { textTex => $base }); 1 };
+        ok(!$ok, "render_dsl rejects $case->[0]");
+        like($@, $case->[2], "render_dsl error for $case->[0]");
+    }
+}
+
 done_testing();
