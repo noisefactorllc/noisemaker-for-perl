@@ -36,6 +36,7 @@ package Math::Fractal::Noisemaker::DSL;
 use strict;
 use warnings;
 use JSON::PP     ();
+use POSIX        ();
 use Scalar::Util qw(looks_like_number);
 use B ();
 use Exporter 'import';
@@ -748,6 +749,44 @@ sub _is_number {
     return Scalar::Util::looks_like_number($value) ? 1 : 0;
 }
 
+sub _ieee_add {
+    my ($left, $right) = @_;
+    my $sum = $left + $right;
+    if ($sum == 0 && !POSIX::isnan($sum)
+        && POSIX::signbit($left) && POSIX::signbit($right)) {
+        return POSIX::copysign(0.0, -1.0);
+    }
+    return $sum;
+}
+
+sub _ieee_sub {
+    my ($left, $right) = @_;
+    my $diff = $left - $right;
+    if ($diff == 0 && !POSIX::isnan($diff)
+        && POSIX::signbit($left) && !POSIX::signbit($right)) {
+        return POSIX::copysign(0.0, -1.0);
+    }
+    return $diff;
+}
+
+sub _ieee_mul {
+    my ($left, $right) = @_;
+    my $prod = $left * $right;
+    if ($prod == 0 && !POSIX::isnan($prod)) {
+        my $neg = (POSIX::signbit($left) ? 1 : 0) ^ (POSIX::signbit($right) ? 1 : 0);
+        return POSIX::copysign(0.0, $neg ? -1.0 : 1.0);
+    }
+    return $prod;
+}
+
+sub _ieee_divide {
+    my ($left, $right) = @_;
+    return $left / $right if $right != 0;
+    return POSIX::NaN() if POSIX::isnan($left) || POSIX::isnan($right) || $left == 0;
+    my $neg = (POSIX::signbit($left) ? 1 : 0) ^ (POSIX::signbit($right) ? 1 : 0);
+    return $neg ? -POSIX::Inf() : POSIX::Inf();
+}
+
 sub _is_surface {
     my ($value) = @_;
     return ref $value eq 'HASH' && defined $value->{kind} && $value->{kind} eq 'surface' ? 1 : 0;
@@ -793,7 +832,7 @@ sub _compile_oscillator {
     my $raw_type = !exists $fields{type} ? 0 : _evaluate_value($fields{type}, $bindings, $depth + 1);
     my $osc_type;
     if (_is_number($raw_type)) {
-        if ($raw_type != int($raw_type) || $raw_type < 0 || $raw_type > 6) {
+        if (!is_finite_number($raw_type) || $raw_type != int($raw_type) || $raw_type < 0 || $raw_type > 6) {
             _throw('osc() type must resolve to a supported oscKind value (0-6)', $loc);
         }
         $osc_type = 0 + int($raw_type);
@@ -912,7 +951,12 @@ sub _evaluate_value {
     if ($kind eq 'unary') {
         my $operand = _evaluate_value($value->{argument}, $bindings);
         _throw('Unary arithmetic requires a number', $value->{loc}) unless _is_number($operand);
-        return $value->{operator} eq '-' ? -$operand : $operand;
+        if ($value->{operator} eq '-') {
+            return $operand == 0
+                ? POSIX::copysign(0.0, POSIX::signbit($operand) ? 1.0 : -1.0)
+                : -$operand;
+        }
+        return $operand;
     }
     if ($kind eq 'binary') {
         my $left  = _evaluate_value($value->{left},  $bindings);
@@ -920,10 +964,10 @@ sub _evaluate_value {
         _throw('Arithmetic requires numeric values', $value->{loc})
             unless _is_number($left) && _is_number($right);
         my $operator = $value->{operator};
-        return $left + $right if $operator eq '+';
-        return $left - $right if $operator eq '-';
-        return $left * $right if $operator eq '*';
-        return $left / $right;
+        return _ieee_add($left, $right) if $operator eq '+';
+        return _ieee_sub($left, $right) if $operator eq '-';
+        return _ieee_mul($left, $right) if $operator eq '*';
+        return _ieee_divide($left, $right);
     }
     # A chain in an argument (`tex: solid(color: #f00)`) compiles to its own
     # chain that writes a hidden surface; the consuming step carries it in

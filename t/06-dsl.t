@@ -384,4 +384,126 @@ like(
     'let: a let whose bare identifier names nothing resolvable reports S003 at declaration',
 );
 
+# GAP-037: IEEE-754 division by zero in DSL arithmetic.
+{
+    my $recip_dsl = <<'DSL';
+search synth
+let x = 1 / 0
+let y = 1 / x
+noise(speed: y).write(o0)
+render(o0)
+DSL
+    my $plan = compile_dsl($recip_dsl, $effects);
+    is($plan->{chains}[0]{steps}[0]{params}{speed}, 0, 'div0: 1 / (1 / 0) compiles to 0');
+    my $surface = Math::Fractal::Noisemaker::Renderer::render_dsl($recip_dsl, width => 4, height => 4);
+    ok(defined $surface, 'div0: 1 / (1 / 0) renders cleanly');
+}
+
+{
+    my $sign_dsl = <<'DSL';
+search synth
+let pos_inf = 1 / 0
+let neg_inf = -1 / 0
+let neg_zero_inf = 1 / (-0)
+let pos_zero_inf = -1 / (-0)
+let zero_div_zero = 0 / 0
+noise(scaleX: pos_inf, scaleY: neg_inf, speed: neg_zero_inf, octaves: pos_zero_inf, seed: zero_div_zero).write(o0)
+render(o0)
+DSL
+    my $plan = compile_dsl($sign_dsl, $effects);
+    my $p = $plan->{chains}[0]{steps}[0]{params};
+    ok($p->{scaleX} > 0 && !($p->{scaleX} - $p->{scaleX} == 0), 'div0: 1 / 0 yields +Inf');
+    ok($p->{scaleY} < 0 && !($p->{scaleY} - $p->{scaleY} == 0), 'div0: -1 / 0 yields -Inf');
+    ok($p->{speed} < 0 && !($p->{speed} - $p->{speed} == 0), 'div0: 1 / (-0) yields -Inf');
+    ok($p->{octaves} > 0 && !($p->{octaves} - $p->{octaves} == 0), 'div0: -1 / (-0) yields +Inf');
+    ok($p->{seed} != $p->{seed}, 'div0: 0 / 0 yields NaN');
+}
+
+like(
+    err_str(sub {
+        Math::Fractal::Noisemaker::Renderer::render_dsl(
+            "search synth\nnoise(speed: 1 / 0).write(o0)\nrender(o0)\n",
+            width => 4, height => 4,
+        );
+    }),
+    qr/Invalid parameter 'speed' for synth\/noise: expected an integer or a named choice/,
+    'div0: non-finite integer parameter reaches parameter validation instead of fatal division error',
+);
+
+like(
+    err_str(sub {
+        Math::Fractal::Noisemaker::Renderer::render_dsl(
+            "search synth\nnoise(speed: 0 / 0).write(o0)\nrender(o0)\n",
+            width => 4, height => 4,
+        );
+    }),
+    qr/Invalid parameter 'speed' for synth\/noise: expected an integer or a named choice/,
+    'div0: NaN integer parameter reaches parameter validation instead of fatal division error',
+);
+
+like(
+    err_str(sub {
+        Math::Fractal::Noisemaker::Renderer::render_dsl(
+            "search synth, filter\nnoise().adjust(brightness: 1 / 0).write(o0)\nrender(o0)\n",
+            width => 4, height => 4,
+        );
+    }),
+    qr/Invalid parameter 'brightness' for filter\/adjust: expected a finite number/,
+    'div0: non-finite float parameter reaches parameter validation instead of fatal division error',
+);
+
+like(
+    err_str(sub {
+        compile_dsl("search synth\nnoise(speed: osc(min: 1 / 0)).write(o0)\nrender(o0)\n", $effects);
+    }),
+    qr/osc\(\) min must be a number or a nested osc\(\)/,
+    'div0: osc() numeric field rejects 1 / 0 cleanly',
+);
+
+like(
+    err_str(sub {
+        compile_dsl("search synth\nnoise(speed: osc(type: 1 / 0)).write(o0)\nrender(o0)\n", $effects);
+    }),
+    qr/osc\(\) type must resolve to a supported oscKind value \(0-6\)/,
+    'div0: osc() type rejects 1 / 0 cleanly',
+);
+
+like(
+    err_str(sub {
+        compile_dsl("search synth\nnoise(speed: osc(type: 0 / 0)).write(o0)\nrender(o0)\n", $effects);
+    }),
+    qr/osc\(\) type must resolve to a supported oscKind value \(0-6\)/,
+    'div0: osc() type rejects 0 / 0 cleanly',
+);
+
+{
+    my $plan = compile_dsl("search synth\nnoise(speed: osc(min: 1 / (1 / 0))).write(o0)\nrender(o0)\n", $effects);
+    is($plan->{chains}[0]{steps}[0]{params}{speed}{min}, 0, 'div0: osc(min: 1 / (1 / 0)) compiles to min 0');
+}
+
+{
+    my $plan = compile_dsl("search synth\nnoise(speed: 12 / 3).write(o0)\nrender(o0)\n", $effects);
+    is($plan->{chains}[0]{steps}[0]{params}{speed}, 4, 'div0: finite division control keeps exact quotient');
+}
+
+{
+    require POSIX;
+    my $pos_zero_plan = compile_dsl("search synth\nnoise(speed: 1 / (1 / 0)).write(o0)\nrender(o0)\n", $effects);
+    my $pz = $pos_zero_plan->{chains}[0]{steps}[0]{params}{speed};
+    ok($pz == 0 && !POSIX::signbit($pz), 'div0: 1 / (1 / 0) preserves positive zero signbit=0');
+
+    for my $expr (
+        '1 / (1 / -0)',
+        '1 / (1 / -0.0)',
+        '1 / (1 / -(3 - 3))',
+        '1 / (1 / (-1 * 0))',
+        '1 / (1 / (-0 + -0))',
+        '1 / (1 / (-0 - 0))',
+    ) {
+        my $plan = compile_dsl("search synth\nnoise(speed: $expr).write(o0)\nrender(o0)\n", $effects);
+        my $val = $plan->{chains}[0]{steps}[0]{params}{speed};
+        ok($val == 0 && POSIX::signbit($val), "div0: $expr preserves negative zero signbit=1");
+    }
+}
+
 done_testing();
