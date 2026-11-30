@@ -351,6 +351,9 @@ t/04-kernel-smoke.t
 t/05-parity.t
 t/05b-landscape3d.t
 t/05c-landscape3d-voxel.t
+t/05d-landscape3d-edge-tie.t
+t/05e-landscape3d-portrait.t
+t/05f-landscape3d-tiled-portrait.t
 t/06-dsl.t
 t/06-subchain.t
 t/07-cli.t
