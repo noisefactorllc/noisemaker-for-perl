@@ -95,15 +95,34 @@ sub max_diff {
 # faces at cell boundaries, so edge-grazing DDA rays cross two boundaries at
 # one distance and exposedFace decides the visible face. A panY of 0.25 puts
 # py = pin(uy + panY), with uy from divRound, exactly on integer voxel y
-# boundaries for this odd-width frame. The comparison runs the same source
-# through the reference and the port and requires byte identity.
+# boundaries for this odd-width frame. On the center column the ray's x and z
+# crossings tie at every step, so the faces the neighboring columns show must
+# show there too. The comparison runs the same source through the reference
+# and the port and requires byte identity.
 my $source = "search synth, filter, synth3d, render\n"
     . "gradient(type: linear, color1: #000000, color2: #ffffff).threshold(level: 0.5, sharpness: 1).write(o1)\n"
     . "solid(color: #ffffff).write(o2)\n"
     . "heightmap3d(heightTex: read(o1), tex: read(o2), volumeSize: x16, heightScale: 1, baseHeight: 0)"
     . ".renderLandscape3d(panY: 0.25, filtering: voxel).write(o0)\nrender(o0)";
-my $js = js_dsl($source, 33, 33);
-my $pl = render_dsl($source, width => 33, height => 33, seed => 1, time => 0.25);
+my $js = js_dsl($source, 129, 129);
+my $pl = render_dsl($source, width => 129, height => 129, seed => 1, time => 0.25);
+my @px = unpack 'C*', $pl->to_rgba8;
+my $WHITE = '255,255,255,255';
+my $mid = 64;
+my @face = grep {
+    my $y     = $_;
+    my $left  = join(',', @px[(($y * 129 + 63) * 4) .. ($y * 129 + 63) * 4 + 3]);
+    my $right = join(',', @px[(($y * 129 + 65) * 4) .. ($y * 129 + 65) * 4 + 3]);
+    $left eq $WHITE && $right eq $WHITE;
+} 0 .. 128;
+cmp_ok(scalar(@face), '>', 8,
+    'the center column crosses lit faces through voxel edges');
+my @off_face = grep {
+    my $col = join(',', @px[(($_ * 129 + 64) * 4) .. ($_ * 129 + 64) * 4 + 3]);
+    $col ne $WHITE;
+} @face;
+is(scalar(@off_face), 0,
+    'the center column shows every face its neighbors show at tied edges');
 is(max_diff($js, $pl), 0, 'renderLandscape3d voxel edge-tie panY is CPU byte-exact');
 
 done_testing();
