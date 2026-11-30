@@ -91,15 +91,19 @@ sub max_diff {
     return $d;
 }
 
-# A panY of 0.25 puts the pinned pan arithmetic exactly on integer voxel y
-# boundaries for this frame: py = pin(uy + panY) with uy from divRound, so
-# crossing distances tie at the boundary and exposedFace decides the visible
-# face. The comparison runs the same source through the reference and the
-# port and requires byte identity.
-my $source = "search synth3d, render\nnoise3d(volumeSize: x16)"
-    . ".renderLandscape3d(filtering: voxel, panY: 0.25).write(o0)\nrender(o0)";
-my $js = js_dsl($source, 8, 8);
-my $pl = render_dsl($source, width => 8, height => 8, seed => 1, time => 0.25);
+# The white cliff (gradient threshold heights, solid tex) puts vertical voxel
+# faces at cell boundaries, so edge-grazing DDA rays cross two boundaries at
+# one distance and exposedFace decides the visible face. A panY of 0.25 puts
+# py = pin(uy + panY), with uy from divRound, exactly on integer voxel y
+# boundaries for this odd-width frame. The comparison runs the same source
+# through the reference and the port and requires byte identity.
+my $source = "search synth, filter, synth3d, render\n"
+    . "gradient(type: linear, color1: #000000, color2: #ffffff).threshold(level: 0.5, sharpness: 1).write(o1)\n"
+    . "solid(color: #ffffff).write(o2)\n"
+    . "heightmap3d(heightTex: read(o1), tex: read(o2), volumeSize: x16, heightScale: 1, baseHeight: 0)"
+    . ".renderLandscape3d(panY: 0.25, filtering: voxel).write(o0)\nrender(o0)";
+my $js = js_dsl($source, 33, 33);
+my $pl = render_dsl($source, width => 33, height => 33, seed => 1, time => 0.25);
 is(max_diff($js, $pl), 0, 'renderLandscape3d voxel edge-tie panY is CPU byte-exact');
 
 done_testing();

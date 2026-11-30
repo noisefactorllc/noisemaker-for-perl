@@ -96,7 +96,10 @@ sub max_diff {
 # width-fit term, so the span the isometric rays traverse comes from the
 # width-fit branch. The comparison runs the same source through the
 # reference and the port and requires byte identity.
-my $source = "search synth3d, render\nnoise3d(volumeSize: x16)"
+my $source = "search synth, filter, synth3d, render\n"
+    . "gradient(type: linear, color1: #000000, color2: #ffffff).threshold(level: 0.5, sharpness: 1).write(o1)\n"
+    . "solid(color: #ffffff).write(o2)\n"
+    . "heightmap3d(heightTex: read(o1), tex: read(o2), volumeSize: x16, heightScale: 1, baseHeight: 0)"
     . ".renderLandscape3d(filtering: voxel).write(o0)\nrender(o0)";
 my $js = js_dsl($source, 3, 21);
 my $pl = render_dsl($source, width => 3, height => 21, seed => 1, time => 0.25);
