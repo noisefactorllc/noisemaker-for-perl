@@ -230,6 +230,9 @@ sub _coerce {
         return $double_precision ? 0 + ($value // 0) : f32($value // 0);
     }
     if ($t eq 'int' || $t eq 'enum' || $t eq 'member' || $t eq 'palette') {
+        # The DSL allowance passes the JSON-cloned null and non-finite Numbers
+        # through to the kernel (cpu normalizeValue breaks after enumValue).
+        return $value if is_json_null($value);
         if (defined $value && !looks_like_number($value)) {    # enum name lookup
             return 0;    # CDN member with no inline choices: 0th member
         }

@@ -97,8 +97,6 @@ noise(ridges: 2).write(o0)
 render(o0)', 'synth/noise', 'ridges')), 1, 'noise(ridges: 2) coerces true');
 }
 
-# The DSL plan keeps the raw value and the renderer coerces it; exercise the
-# coercion the render path applies (the JS compiler normalizes at compile).
 sub _coerced_bool {
     my ($case, $value) = @_;
     return 1 if is_json_null($value);

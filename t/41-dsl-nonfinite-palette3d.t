@@ -7,16 +7,6 @@ use POSIX ();
 
 use Math::Fractal::Noisemaker::Renderer qw(render_dsl);
 
-# Runtime render coverage for the DSL non-finite argument work (t/40's
-# palette3d compile cases): the volume renderer path with a non-finite or
-# JSON-cloned null palette index. The source test
-# (noisemaker-cpu test/dsl-nonfinite-params.test.js) drives these programs
-# through noise3d, whose published volume cost is a multi-minute render in
-# this port; cellularAutomata3d at one iteration feeds the identical
-# palette3d + render3d runtime path (member coercion, the palette-index guard
-# in the transpiled volume kernel, and the render3d uniform path) inside the
-# bounded suite time.
-
 my $INF = 9**9**9;
 
 my @CASES = (

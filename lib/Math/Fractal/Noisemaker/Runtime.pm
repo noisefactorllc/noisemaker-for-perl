@@ -475,6 +475,14 @@ sub _truthy {
 sub _logical {
     my ($op, $a, $b) = @_;
     if ($op eq '==' || $op eq '!=') {
+        # JS loose equality with the JSON-cloned null uniform: null == null is
+        # true, null == any number is false (unlike Perl's numeric 0 == 0).
+        my $an = ref($a) eq 'Math::Fractal::Noisemaker::DSL::JsonNull';
+        my $bn = ref($b) eq 'Math::Fractal::Noisemaker::DSL::JsonNull';
+        if ($an || $bn) {
+            my $eq = $an && $bn ? 1 : 0;
+            return $op eq '==' ? $eq : 1 - $eq;
+        }
         if (_is_vec($a) || _is_vec($b)) {
             my $all_eq = 1;
             my $n = _is_vec($a) ? scalar @$a : scalar @$b;
