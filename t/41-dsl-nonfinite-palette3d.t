@@ -22,7 +22,7 @@ for my $entry (@CASES) {
     my ($value, $bound) = @$entry;
     my $program = "search synth3d, filter3d, render\n";
     $program .= "let x = $value\n" if $bound;
-    $program .= "cellularAutomata3d(volumeSize: x16, iterationCount: 1)"
+    $program .= "noise3d(seed: 1, volumeSize: 4)"
         . ".palette3d(volumeSize: x16, index: " . ($bound ? 'x' : $value) . ")"
         . ".render3d(volumeSize: v16).write(o0)\nrender(o0)";
     my $surface = eval {

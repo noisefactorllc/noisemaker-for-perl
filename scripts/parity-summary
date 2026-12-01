@@ -52,7 +52,7 @@ my @requested;
 my @pass_through;
 for (my $i = 0; $i <= $#ARGV; $i++) {
     if ($ARGV[$i] eq '--size' || $ARGV[$i] eq '--seed' || $ARGV[$i] eq '--time'
-        || $ARGV[$i] eq '--mesh-scale') {
+        || $ARGV[$i] eq '--mesh-scale' || $ARGV[$i] eq '--volume-size') {
         my $option = $ARGV[$i];
         my $value = $ARGV[++$i];
         die "Missing value for $option\n" unless defined $value;
