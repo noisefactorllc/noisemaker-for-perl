@@ -46,8 +46,29 @@ use Math::Fractal::Noisemaker::Automation qw(
     is_finite_number
     MAX_AUTOMATION_DEPTH
 );
+use Math::Fractal::Noisemaker::UintMath qw(fdiv);
+use POSIX ();
 
-our @EXPORT_OK = qw(tokenize_dsl parse_dsl compile_dsl);
+our @EXPORT_OK = qw(tokenize_dsl parse_dsl compile_dsl is_json_null _is_number);
+
+# JS JSON.parse(JSON.stringify(value)) maps a `let`-bound non-finite Number to
+# null (-0 to 0). The compiled plan must keep that null distinct from an
+# omitted parameter (which takes the catalog default), so the null value is
+# carried as this singleton; the renderer validates and coerces it as JS null.
+{
+    package Math::Fractal::Noisemaker::DSL::JsonNull;
+    use overload '0+' => sub { 0 }, '""' => sub { 'null' }, fallback => 1;
+}
+
+my $_JSON_NULL;
+sub _json_null {
+    $_JSON_NULL ||= bless \(my $x = 0), 'Math::Fractal::Noisemaker::DSL::JsonNull';
+    return $_JSON_NULL;
+}
+
+sub is_json_null {
+    return defined $_[0] && ref($_[0]) eq 'Math::Fractal::Noisemaker::DSL::JsonNull' ? 1 : 0;
+}
 
 my $_UNSUPPORTED_INPUT = bless {}, __PACKAGE__ . '::UnsupportedInput';
 sub _is_unsupported_input { ref($_[0]) eq __PACKAGE__ . '::UnsupportedInput' }
@@ -946,7 +967,8 @@ sub _evaluate_value {
         return $left + $right if $operator eq '+';
         return $left - $right if $operator eq '-';
         return $left * $right if $operator eq '*';
-        return $left / $right;
+        # JS division: n/0 -> +-Inf, 0/0 -> NaN (Perl's / dies on zero divide).
+        return fdiv($left, $right);
     }
     # A chain in an argument (`tex: solid(color: #f00)`) compiles to its own
     # chain that writes a hidden surface; the consuming step carries it in
@@ -995,6 +1017,21 @@ sub _capture_hex_colors {
     return ref $resolved eq 'ARRAY' && $_HEX_COLORS{$resolved} ? $resolved : $value;
 }
 
+# Mirrors compiler.js resolveArgValue: only a `let`-bound value-binding
+# identifier substitutes its non-finite Number value through the JSON form
+# (null for Infinity/-Infinity/NaN, 0 for -0); every other node keeps the
+# evaluated value, as does a finite non-negative-zero number.
+sub _resolve_arg_value {
+    my ($node, $bindings, $value) = @_;
+    return $value if !defined $value || ref $value || !looks_like_number($value);
+    return $value if is_finite_number($value) && !(POSIX::signbit($value) && $value == 0);
+    return $value unless ref $node eq 'HASH' && ($node->{kind} // '') eq 'identifier';
+    my $binding = $bindings->{ $node->{name} };
+    return $value unless $binding && ($binding->{kind} // '') eq 'value';
+    return 0 if POSIX::signbit($value) && $value == 0;
+    return _json_null();
+}
+
 sub _resolve_args {
     my ($args, $bindings, $call, $spec) = @_;
     my @resolved;
@@ -1007,7 +1044,7 @@ sub _resolve_args {
             $name = $spec->{paramAliases}{$name} // $name if $spec->{paramAliases} && defined $arg->{name};
             _throw("Chain for argument '$name' in $call->{name}() may contain only effect calls", $expr->{loc}, 'S001');
         }
-        push @resolved, { %$arg, value => _evaluate_value($arg->{value}, $bindings) };
+        push @resolved, { %$arg, value => _resolve_arg_value($arg->{value}, $bindings, _evaluate_value($arg->{value}, $bindings)) };
     }
     return \@resolved;
 }
@@ -1377,6 +1414,9 @@ sub _compile_chain {
             params    => $params,
             surfaces  => $surfaces,
             loc       => $call->{loc},
+            # The renderer validates these params with the DSL compiler's
+            # allowNonFiniteNumber allowance (bool/member/palette).
+            dsl       => 1,
         );
         $step{inline_chains} = $inline_chains if @$inline_chains;
         push @steps, \%step;

@@ -24,7 +24,7 @@ use Math::Fractal::Noisemaker::Automation qw(
     is_automation_value
     resolve_automation_uniform
 );
-use Math::Fractal::Noisemaker::DSL qw(compile_dsl);
+use Math::Fractal::Noisemaker::DSL qw(compile_dsl is_json_null _is_number);
 use Math::Fractal::Noisemaker::ExternalInput qw(external_data_surface empty_mesh_data);
 use Math::Fractal::Noisemaker::FrameExportQueue;
 use Math::Fractal::Noisemaker::KernelCache;
@@ -236,6 +236,10 @@ sub _coerce {
         return int(defined $value ? $value : 0);
     }
     if ($t eq 'bool' || $t eq 'boolean') {
+        # The JSON-cloned `let`-bound non-finite Number is JS null, and
+        # `null !== 0` coerces true (cpu normalizeArguments normalizes bools
+        # at compile time; the deferred validation path coerces here).
+        return 1 if is_json_null($value);
         if (defined $value && $value =~ /^\s*(?:1|true|yes|on)\s*$/i) { return 1 }
         if (defined $value && $value =~ /^\s*(?:0|false|no|off)\s*$/i) { return 0 }
         return (defined $value && $value) ? 1 : 0;
@@ -344,7 +348,12 @@ sub _check_range {
 }
 
 sub _validate_parameters {
-    my ($effect_id, $effect, $params) = @_;
+    my ($effect_id, $effect, $params, $options) = @_;
+    # `allow_non_finite_number` is set for DSL-compiled steps: the DSL
+    # validator passes non-finite and JSON-cloned `let`-bound numeric
+    # arguments through bool/member/palette validation. Unset, the direct
+    # params hash validates exactly as before.
+    my $allow = ($options || {})->{allow_non_finite_number};
     die "Parameters for $effect_id must be a hash reference\n" unless ref $params eq 'HASH';
     my $specs = $effect->{params} || {};
     for my $name (sort keys %$params) {
@@ -373,6 +382,12 @@ sub _validate_parameters {
             _check_range($spec, $value, $bad);
         }
         elsif ($type =~ /\A(?:int|enum|member|palette)\z/) {
+            # member/palette: a non-finite Number argument passes through and
+            # a `let`-bound one resolves to its JSON-cloned null; the DSL
+            # compiler sets the allowance. int/enum keep rejecting both.
+            next if $allow && $type =~ /\A(?:member|palette)\z/
+                && (is_json_null($value)
+                    || (_is_number($value) && !POSIX::isfinite(0 + $value)));
             if (_finite_number($value)) {
                 $bad->('expected an integer') unless $value == int($value);
                 _check_range($spec, $value, $bad);
@@ -389,6 +404,9 @@ sub _validate_parameters {
         }
         elsif ($type eq 'bool' || $type eq 'boolean') {
             next if JSON::PP::is_bool($value);
+            # Any Number argument (or the JSON-cloned null) coerces with
+            # `value !== 0` when the DSL allowance is set; _coerce applies it.
+            next if $allow && (is_json_null($value) || _is_number($value));
             $bad->('expected a boolean (0, 1, true, false, yes, no, on, off)')
                 unless !ref $value && $value =~ /\A\s*(?:0|1|true|false|yes|no|on|off)\s*\z/i;
         }
@@ -700,7 +718,8 @@ sub _prepare_state {
     my ($step, $width, $height, $seed, $owner_state_size, $input_bundle, $time, $shared, $iterated) = @_;
     my $eff = meta()->{effects}{ $step->{effect_id} }
         or die "unknown effect '$step->{effect_id}' (not in bundle)\n";
-    _validate_parameters($step->{effect_id}, $eff, $step->{params});
+    _validate_parameters($step->{effect_id}, $eff, $step->{params},
+        $step->{dsl} ? { allow_non_finite_number => 1 } : undef);
     my %raw = %{ $step->{params} };
     # cpu's initializeGroupStepState: a joining step inherits the group owner's
     # stateSize whenever it declares a stateSize param — or when its own
