@@ -25,8 +25,7 @@
 # Exit 0 iff expected > 0 and every expected case is exact or reviewed near.
 #
 # Usage: perl scripts/parity-summary [--size N] [--seed N] [--time T]
-#                                    [--mesh-scale S] [--volume-size N]
-#                                    [case-id ...]
+#                                    [--mesh-scale S] [case-id ...]
 #
 # Uses NOISEMAKER_CPU_DIR (or a sibling noisemaker-for-cpu checkout) at the
 # exact revision recorded in scripts/oracle-lock.json. When no configured
