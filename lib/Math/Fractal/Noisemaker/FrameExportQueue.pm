@@ -33,6 +33,7 @@ sub new {
         slots => \@slots,
         configured => 0,
         closed => 0,
+        backend_lost => 0,
         stats => { accepted => 0, dropped => 0, completed => 0, failed => 0 },
     }, $class;
 }
@@ -51,21 +52,30 @@ sub configure {
     my $destroy_error = $self->_destroy_slots;
     $self->{configured} = 0;
     die $destroy_error if defined $destroy_error;
-
+    return if $self->{closed};
+    my $adapter = $self->{adapter};
     my $ok = eval {
         for my $index (0 .. $#{ $self->{slots} }) {
             my $record = $self->{slots}[$index];
-            $record->{adapter_slot} = $self->{adapter}->create_slot($index, $descriptor);
+            my $adapter_slot = $adapter->create_slot($index, $descriptor);
+            if ($self->{closed}) {
+                $adapter->destroy_slot($adapter_slot) unless $self->{backend_lost};
+                last;
+            }
+            $record->{adapter_slot} = $adapter_slot;
             $record->{created} = 1;
         }
         1;
     };
     if (!$ok) {
         my $error = $@;
-        my $cleanup_error = $self->_destroy_slots;
-        $self->_report($cleanup_error) if defined $cleanup_error;
+        if (!$self->{closed}) {
+            my $cleanup_error = $self->_destroy_slots;
+            $self->_report($cleanup_error) if defined $cleanup_error;
+        }
         die $error;
     }
+    return if $self->{closed};
     $self->{configured} = 1;
 }
 
@@ -89,11 +99,13 @@ sub enqueue {
     my $ok = eval { $self->{adapter}->begin($record->{adapter_slot}, $frame, $timestamp); 1 };
     if (!$ok) {
         my $error = $@;
+        return 0 if $self->{closed};
         _release($record);
         $self->{stats}{failed}++;
         $self->_report($error);
         return 0;
     }
+    return 0 if $self->{closed} || !$self->{configured};
     $self->{stats}{accepted}++;
     return 1;
 }
@@ -101,11 +113,13 @@ sub enqueue {
 sub poll {
     my ($self) = @_;
     return unless $self->{configured} && !$self->{closed};
-    for my $record (@{ $self->{slots} }) {
+    my $adapter = $self->{adapter};
+  RECORD: for my $record (@{ $self->{slots} }) {
         next unless $record->{pending};
         my ($ready, $frame, $timestamp, $on_frame, $context);
         my $ok = eval {
-            $ready = $self->{adapter}->poll($record->{adapter_slot});
+            $ready = $adapter->poll($record->{adapter_slot});
+            last RECORD if $self->{closed};
             die "Frame export adapter poll must return a boolean\n"
                 unless defined $ready
                     && !ref $ready
@@ -113,7 +127,8 @@ sub poll {
                     && ($ready == 0 || $ready == 1);
             $ready = $ready == 1 ? 1 : 0;
             if ($ready) {
-                $frame = $self->{adapter}->read($record->{adapter_slot});
+                $frame = $adapter->read($record->{adapter_slot});
+                last RECORD if $self->{closed};
                 $timestamp = $record->{timestamp};
                 $on_frame = $record->{on_frame};
                 $context = $record->{context};
@@ -122,6 +137,7 @@ sub poll {
         };
         if (!$ok) {
             my $error = $@;
+            last RECORD if $self->{closed};
             _release($record);
             $self->{stats}{failed}++;
             $self->_report($error);
@@ -129,13 +145,15 @@ sub poll {
         }
         next unless $ready;
         _release($record);
-        $ok = eval { $on_frame->($frame, $timestamp, $context); 1 };
-        if ($ok) { $self->{stats}{completed}++ }
+        my $callback_ok = eval { $on_frame->($frame, $timestamp, $context); 1 };
+        if ($callback_ok) { $self->{stats}{completed}++ }
         else {
             my $error = $@;
+            last RECORD if $self->{closed};
             $self->{stats}{failed}++;
             $self->_report($error);
         }
+        last RECORD if $self->{closed};
     }
 }
 
@@ -144,9 +162,10 @@ sub close {
     return if $self->{closed};
     my %options = @args == 1 && ref $args[0] eq 'HASH' ? %{ $args[0] } : @args;
     $self->{closed} = 1;
+    $self->{backend_lost} = ($options{backend_lost} || $options{backendLost}) ? 1 : 0;
     $self->{configured} = 0;
     my $destroy_error;
-    if ($options{backend_lost} || $options{backendLost}) { $self->_abandon_slots }
+    if ($self->{backend_lost}) { $self->_abandon_slots }
     else { $destroy_error = $self->_destroy_slots }
     $self->{adapter} = undef;
     die $destroy_error if defined $destroy_error;

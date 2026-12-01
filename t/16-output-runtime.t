@@ -292,6 +292,197 @@ subtest 'FrameExportQueue close destroys or abandons every slot once' => sub {
     is_deeply([map { $_->{destroys} } @{ $lost_adapter->{slots} }], [0, 0], 'backend loss abandons slots');
 };
 
+{
+    package Local::HookAdapter;
+
+    sub new {
+        my ($class, %args) = @_;
+        return bless { events => [], slots => [], %args }, $class;
+    }
+
+    sub create_slot {
+        my ($self, $index, $descriptor) = @_;
+        my $slot = { index => $index };
+        push @{ $self->{slots} }, $slot;
+        $self->{on_create}->($self, $index, $slot, $descriptor) if $self->{on_create};
+        return $slot;
+    }
+
+    sub begin {
+        my ($self, $slot) = @_;
+        $self->{on_begin}->($self, $slot) if $self->{on_begin};
+    }
+
+    sub poll {
+        my ($self, $slot) = @_;
+        return $self->{on_poll}->($self, $slot) if $self->{on_poll};
+        return 0;
+    }
+
+    sub read {
+        my ($self, $slot) = @_;
+        return $self->{on_read}->($self, $slot) if $self->{on_read};
+        return;
+    }
+
+    sub destroy_slot {
+        my ($self, $slot) = @_;
+        $self->{on_destroy}->($self, $slot) if $self->{on_destroy};
+    }
+}
+
+subtest 'FrameExportQueue handles re-entrant close during configure while preserving backendLost semantics' => sub {
+    my @events;
+    my $queue;
+    my $adapter = Local::HookAdapter->new(
+        on_create => sub {
+            my ($adapter, $index) = @_;
+            push @events, ['create', $index];
+            $queue->close;
+        },
+        on_destroy => sub { push @events, ['destroy', $_[1]{index}] },
+    );
+    $queue = Math::Fractal::Noisemaker::FrameExportQueue->new($adapter, slots => 2);
+    $queue->configure({ width => 4, height => 4 });
+    is_deeply(\@events, [['create', 0], ['destroy', 0]], 'closed configure destroys the just-created slot');
+    is($queue->{adapter}, undef, 'adapter cleared');
+    ok(!$queue->available, 'queue unavailable after reentrant close');
+
+    my @lost_events;
+    my $lost_queue;
+    my $lost_adapter = Local::HookAdapter->new(
+        on_create => sub {
+            my ($adapter, $index) = @_;
+            push @lost_events, ['create', $index];
+            $lost_queue->close({ backendLost => 1 }) if $index == 1;
+        },
+    );
+    $lost_queue = Math::Fractal::Noisemaker::FrameExportQueue->new($lost_adapter, slots => 2);
+    $lost_queue->configure({ width => 4, height => 4 });
+    is_deeply(\@lost_events, [['create', 0], ['create', 1]], 'backend loss abandons the created slots');
+    is($lost_queue->{adapter}, undef, 'adapter cleared');
+    ok(!$lost_queue->available, 'queue unavailable after backend loss');
+
+    my @reconf_events;
+    my $reconf_queue;
+    my $reconf_adapter = Local::HookAdapter->new(
+        on_create => sub {
+            my ($adapter, $index, $slot, $descriptor) = @_;
+            push @reconf_events, ['create', $index, $descriptor->{width}];
+        },
+        on_destroy => sub {
+            push @reconf_events, ['destroy', $_[1]{index}];
+            $reconf_queue->close;
+        },
+    );
+    $reconf_queue = Math::Fractal::Noisemaker::FrameExportQueue->new($reconf_adapter, slots => 2);
+    $reconf_queue->configure({ width => 4, height => 4 });
+    $reconf_queue->configure({ width => 8, height => 8 });
+    is_deeply(\@reconf_events, [
+        ['create', 0, 4],
+        ['create', 1, 4],
+        ['destroy', 0],
+        ['destroy', 1],
+    ], 'close during reconfiguration destroy still destroys every created slot once');
+    is($reconf_queue->{adapter}, undef, 'adapter cleared');
+    ok(!$reconf_queue->available, 'queue unavailable after destroy-time close');
+};
+
+subtest 'FrameExportQueue handles re-entrant close during enqueue and poll' => sub {
+    my @errors;
+    my $queue;
+    my $adapter = Local::HookAdapter->new(on_begin => sub { $queue->close });
+    $queue = Math::Fractal::Noisemaker::FrameExportQueue->new(
+        $adapter, slots => 2, on_error => sub { push @errors, $_[0] },
+    );
+    $queue->configure({ width => 4, height => 4 });
+    ok(!$queue->enqueue('f', 1, sub { }), 'enqueue returns false when begin closes the queue');
+    is_deeply($queue->stats, { accepted => 0, dropped => 0, completed => 0, failed => 0 }, 'stats untouched');
+    is_deeply(\@errors, [], 'no error reported');
+
+    my @throwing_errors;
+    my $throwing_queue;
+    my $throwing_adapter = Local::HookAdapter->new(
+        on_begin => sub { $throwing_queue->close; die "begin after close\n" },
+    );
+    $throwing_queue = Math::Fractal::Noisemaker::FrameExportQueue->new(
+        $throwing_adapter, slots => 2, on_error => sub { push @throwing_errors, $_[0] },
+    );
+    $throwing_queue->configure({ width => 4, height => 4 });
+    ok(!$throwing_queue->enqueue('f', 2, sub { }), 'begin error after close returns false');
+    is_deeply($throwing_queue->stats, { accepted => 0, dropped => 0, completed => 0, failed => 0 }, 'stats untouched');
+    is_deeply(\@throwing_errors, [], 'no error reported');
+
+    my @poll_errors;
+    my $reads = 0;
+    my $poll_queue;
+    my $poll_adapter = Local::HookAdapter->new(
+        on_poll => sub { $poll_queue->close; 1 },
+        on_read => sub { $reads++ },
+    );
+    $poll_queue = Math::Fractal::Noisemaker::FrameExportQueue->new(
+        $poll_adapter, slots => 2, on_error => sub { push @poll_errors, $_[0] },
+    );
+    $poll_queue->configure({ width => 4, height => 4 });
+    ok($poll_queue->enqueue('f', 1, sub { }), 'frame accepted before poll');
+    $poll_queue->poll;
+    is($reads, 0, 'closed poll does not read');
+    is_deeply(\@poll_errors, [], 'no error reported');
+    is_deeply($poll_queue->stats, { accepted => 1, dropped => 0, completed => 0, failed => 0 }, 'stats untouched');
+
+    my @read_errors;
+    my @delivered;
+    my $read_queue;
+    my $read_adapter = Local::HookAdapter->new(
+        on_poll => sub { 1 },
+        on_read => sub { $read_queue->close; 'frame' },
+    );
+    $read_queue = Math::Fractal::Noisemaker::FrameExportQueue->new(
+        $read_adapter, slots => 2, on_error => sub { push @read_errors, $_[0] },
+    );
+    $read_queue->configure({ width => 4, height => 4 });
+    ok($read_queue->enqueue('f', 1, sub { push @delivered, $_[0] }), 'frame accepted before poll');
+    $read_queue->poll;
+    is_deeply(\@delivered, [], 'closed read does not deliver');
+    is_deeply(\@read_errors, [], 'no error reported');
+    is_deeply($read_queue->stats, { accepted => 1, dropped => 0, completed => 0, failed => 0 }, 'stats untouched');
+
+    my @cb_delivered;
+    my $cb_adapter = Local::Adapter->new;
+    my $cb_queue = Math::Fractal::Noisemaker::FrameExportQueue->new($cb_adapter, slots => 2);
+    $cb_queue->configure({ width => 4, height => 4 });
+    $cb_queue->enqueue('first', 1, sub {
+        push @cb_delivered, $_[0];
+        $cb_queue->close;
+    });
+    $cb_queue->enqueue('second', 2, sub { push @cb_delivered, $_[0] });
+    $cb_adapter->{slots}[0]{ready} = 1;
+    $cb_adapter->{slots}[1]{ready} = 1;
+    $cb_queue->poll;
+    is_deeply(\@cb_delivered, ['first'], 'close during a callback stops later deliveries');
+    is_deeply($cb_queue->stats, { accepted => 2, dropped => 0, completed => 1, failed => 0 }, 'stats untouched');
+
+    for my $backend_lost (0, 1) {
+        my @raise_errors;
+        my $raise_adapter = Local::Adapter->new;
+        my $raise_queue = Math::Fractal::Noisemaker::FrameExportQueue->new(
+            $raise_adapter, slots => 2, on_error => sub { push @raise_errors, $_[0] },
+        );
+        $raise_queue->configure({ width => 4, height => 4 });
+        $raise_queue->enqueue('first', 1, sub {
+            $raise_queue->close($backend_lost ? { backendLost => 1 } : ());
+            die "callback failed after close\n";
+        });
+        $raise_queue->enqueue('second', 2, sub { });
+        $raise_adapter->{slots}[0]{ready} = 1;
+        $raise_adapter->{slots}[1]{ready} = 1;
+        $raise_queue->poll;
+        is_deeply(\@raise_errors, [], "backendLost $backend_lost callback failure is not reported");
+        is_deeply($raise_queue->stats, { accepted => 2, dropped => 0, completed => 0, failed => 0 }, 'stats untouched');
+    }
+};
+
+
 sub export_bytes {
     my ($surface, $alpha_mode) = @_;
     my $queue = Math::Fractal::Noisemaker::FrameExportQueue->new(
