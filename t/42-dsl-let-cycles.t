@@ -8,18 +8,6 @@ use JSON::PP ();
 
 use Math::Fractal::Noisemaker::DSL qw(compile_dsl);
 
-# Port of noisemaker-cpu test/dsl-let-cycles.test.js: partial and call lets
-# refuse direct and indirect declaration-time cycles, while non-cyclic
-# partial lets, shadowed rebindings, overridden kwargs, and array literals
-# stay accepted. The NM_REFERENCE_ROOT authority leg stays in
-# noisemaker-for-cpu's own suite (see t/40-dsl-nonfinite-params.t).
-
-# GAP-055. Declaration-time substitution keeps an unbound identifier only
-# when its binding is still unresolved, so a partial or call let whose
-# arguments reference themselves (directly or through aliases and other
-# lets) throws S001 "Automation cycle detected: <chain>" when the let is
-# declared, matching the pinned reference compiler.
-
 my $effects = do {
     my $path = "$FindBin::Bin/../lib/Math/Fractal/Noisemaker/bundle/metadata.json";
     open my $fh, '<:raw', $path or die "cannot read bundle metadata $path: $!";

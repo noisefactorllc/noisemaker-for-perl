@@ -1017,16 +1017,17 @@ sub _capture_hex_colors {
     return ref $resolved eq 'ARRAY' && $_HEX_COLORS{$resolved} ? $resolved : $value;
 }
 
-# GAP-055: mirrors compiler.js callArgsBySlot for declaration-time unbound-ref
-# collection: positional args in order, named args with the last one winning.
 sub _call_args_by_slot {
     my ($args) = @_;
-    my (@positional, %named);
+    my (@positional, %named, @named_order);
     for my $arg (@$args) {
-        if (defined $arg->{name}) { $named{ $arg->{name} } = $arg }
+        if (defined $arg->{name}) {
+            push @named_order, $arg->{name} unless exists $named{ $arg->{name} };
+            $named{ $arg->{name} } = $arg;
+        }
         else { push @positional, $arg }
     }
-    return (\@positional, \%named);
+    return (\@positional, \%named, \@named_order);
 }
 
 sub _add_unique_ref {
@@ -1037,9 +1038,6 @@ sub _add_unique_ref {
 # Tracks the unbound identifiers that survive declaration-time substitution,
 # mirroring upstream validator.js substitute(clone(v.expr), [v.name]) so
 # partial and call lets refuse direct and indirect cycles at declaration time.
-# Value lets record their refs with throw_on_cycle disabled; their use-site
-# resolution keeps the evaluating cycle report (compiler.js
-# collectUnboundRefs).
 sub _collect_unbound_refs {
     my ($node, $bindings, $resolving, $options, $out) = @_;
     $out = [] unless defined $out;
@@ -1071,12 +1069,12 @@ sub _collect_unbound_refs {
         return $out;
     }
     if ($kind eq 'Call') {
-        my ($positional, $named) = _call_args_by_slot($node->{args});
+        my ($positional, $named, $named_order) = _call_args_by_slot($node->{args});
         for my $arg (@$positional) {
             _collect_unbound_refs($arg->{value}, $bindings, $resolving, $options, $out);
         }
-        for my $arg (values %$named) {
-            _collect_unbound_refs($arg->{value}, $bindings, $resolving, $options, $out);
+        for my $name (@$named_order) {
+            _collect_unbound_refs($named->{$name}{value}, $bindings, $resolving, $options, $out);
         }
         return $out;
     }
@@ -1119,8 +1117,8 @@ sub _flatten_partial_refs {
     for my $group (@{ $partial_args->{positional} }) {
         _add_unique_ref($refs, $_) for @$group;
     }
-    for my $group (values %{ $partial_args->{named} }) {
-        _add_unique_ref($refs, $_) for @$group;
+    for my $name (@{ $partial_args->{named_order} }) {
+        _add_unique_ref($refs, $_) for @{ $partial_args->{named}{$name} };
     }
     return $refs;
 }
@@ -1577,11 +1575,7 @@ sub compile_dsl {
         my $value = $binding->{value};
         if (ref $value eq 'HASH' && ($value->{kind} // '') eq 'Call'
             && $value->{name} !~ /\A(?:osc|midi|audio)\z/) {
-            # Collect the unbound refs that survive declaration-time
-            # substitution before captureHexColors rewrites hex arguments;
-            # partial and call lets refuse direct and indirect cycles here
-            # (compiler.js declareBinding, GAP-055).
-            my ($positional, $named) = _call_args_by_slot($value->{args});
+            my ($positional, $named, $named_order) = _call_args_by_slot($value->{args});
             my $resolving = [ $binding->{name} ];
             my $options = { throw_on_cycle => 1 };
             my @own_positional = map {
@@ -1589,17 +1583,27 @@ sub compile_dsl {
             } @$positional;
             my %own_named = map {
                 $_ => _collect_unbound_refs($named->{$_}{value}, \%bindings, $resolving, $options)
-            } keys %$named;
+            } @$named_order;
             my $call = _capture_hex_colors($value, \%bindings);
             my $previous = $bindings{ $call->{name} };
-            my $partial_args = { positional => \@own_positional, named => \%own_named };
+            my $partial_args = {
+                positional  => \@own_positional,
+                named       => \%own_named,
+                named_order => [ @$named_order ],
+            };
             if ($previous && $previous->{kind} eq 'partial') {
                 $call = _merge_partial($previous->{call}, $call);
-                # Other partial arguments keep their existing use-site
-                # resolution; their recorded refs join the cycle check.
+                # Other partial arguments keep their existing use-site resolution.
+                my $prev_args = $previous->{partialArgs};
+                my %merged_named = (%{ $prev_args->{named} }, %own_named);
+                my @merged_order = (
+                    @{ $prev_args->{named_order} },
+                    (grep { !exists $prev_args->{named}{$_} } @$named_order),
+                );
                 $partial_args = {
-                    positional => [ @{ $previous->{partialArgs}{positional} }, @own_positional ],
-                    named      => { %{ $previous->{partialArgs}{named} }, %own_named },
+                    positional  => [ @{ $prev_args->{positional} }, @own_positional ],
+                    named       => \%merged_named,
+                    named_order => \@merged_order,
                 };
             }
             elsif ($previous && $previous->{kind} eq 'alias') {
@@ -1613,18 +1617,17 @@ sub compile_dsl {
         }
         if (my $alias = $alias_binding->($value)) {
             if (($alias->{kind} // '') eq 'partial') {
-                # A partial alias re-resolves the stored partial's unbound
-                # refs against the bindings visible now, still refusing
-                # declaration-time cycles through the alias (GAP-055).
                 my $resolving = [ $binding->{name}, $value->{name} ];
                 my $options = { throw_on_cycle => 1 };
+                my %resolved_named = map {
+                    $_ => _resolve_ref_group($alias->{partialArgs}{named}{$_}, \%bindings, $resolving, $options)
+                } @{ $alias->{partialArgs}{named_order} };
                 my $partial_args = {
-                    positional => [ map {
+                    positional  => [ map {
                         _resolve_ref_group($_, \%bindings, $resolving, $options)
                     } @{ $alias->{partialArgs}{positional} } ],
-                    named => { map {
-                        $_ => _resolve_ref_group($alias->{partialArgs}{named}{$_}, \%bindings, $resolving, $options)
-                    } keys %{ $alias->{partialArgs}{named} } },
+                    named       => \%resolved_named,
+                    named_order => [ @{ $alias->{partialArgs}{named_order} } ],
                 };
                 $bindings{ $binding->{name} } = {
                     %$alias, partialArgs => $partial_args,
@@ -1643,8 +1646,6 @@ sub compile_dsl {
             && !defined _resolve_effect($value->{name}, $ast->{search}, $effects)) {
             _throw("Variable used before assignment: '$value->{name}'", $value->{loc});
         }
-        # Value lets record their surviving unbound refs without throwing;
-        # use-site resolution keeps the existing cycle report.
         my $unbound_refs = _collect_unbound_refs($value, \%bindings, [ $binding->{name} ], { throw_on_cycle => 0 });
         $bindings{ $binding->{name} } = {
             kind => 'value', expr => _capture_hex_colors($value, \%bindings),
