@@ -1017,6 +1017,114 @@ sub _capture_hex_colors {
     return ref $resolved eq 'ARRAY' && $_HEX_COLORS{$resolved} ? $resolved : $value;
 }
 
+# GAP-055: mirrors compiler.js callArgsBySlot for declaration-time unbound-ref
+# collection: positional args in order, named args with the last one winning.
+sub _call_args_by_slot {
+    my ($args) = @_;
+    my (@positional, %named);
+    for my $arg (@$args) {
+        if (defined $arg->{name}) { $named{ $arg->{name} } = $arg }
+        else { push @positional, $arg }
+    }
+    return (\@positional, \%named);
+}
+
+sub _add_unique_ref {
+    my ($refs, $ref) = @_;
+    push @$refs, $ref unless grep { $_->{name} eq $ref->{name} } @$refs;
+}
+
+# Tracks the unbound identifiers that survive declaration-time substitution,
+# mirroring upstream validator.js substitute(clone(v.expr), [v.name]) so
+# partial and call lets refuse direct and indirect cycles at declaration time.
+# Value lets record their refs with throw_on_cycle disabled; their use-site
+# resolution keeps the evaluating cycle report (compiler.js
+# collectUnboundRefs).
+sub _collect_unbound_refs {
+    my ($node, $bindings, $resolving, $options, $out) = @_;
+    $out = [] unless defined $out;
+    return $out unless ref $node eq 'HASH';
+    my $kind = $node->{kind} // '';
+    if ($kind eq 'identifier') {
+        my $name = $node->{name};
+        my ($index) = grep { $resolving->[$_] eq $name } 0 .. $#$resolving;
+        if (defined $index) {
+            if ($options->{throw_on_cycle}) {
+                _throw('Automation cycle detected: '
+                    . join(' -> ', @{$resolving}[ $index .. $#$resolving ], $name),
+                    $node->{loc}, 'S001');
+            }
+            return $out;
+        }
+        my $bound = $bindings->{ $name };
+        if ($bound) {
+            my @next_resolving = (@$resolving, $name);
+            for my $ref (@{ $bound->{unboundRefs} // [] }) {
+                _collect_unbound_refs(
+                    { kind => 'identifier', name => $ref->{name}, loc => $ref->{loc} },
+                    $bindings, \@next_resolving, $options, $out);
+            }
+        }
+        else {
+            _add_unique_ref($out, { name => $name, loc => $node->{loc} });
+        }
+        return $out;
+    }
+    if ($kind eq 'Call') {
+        my ($positional, $named) = _call_args_by_slot($node->{args});
+        for my $arg (@$positional) {
+            _collect_unbound_refs($arg->{value}, $bindings, $resolving, $options, $out);
+        }
+        for my $arg (values %$named) {
+            _collect_unbound_refs($arg->{value}, $bindings, $resolving, $options, $out);
+        }
+        return $out;
+    }
+    if ($kind eq 'Chain') {
+        for my $call (@{ $node->{calls} }) {
+            _collect_unbound_refs($call, $bindings, $resolving, $options, $out);
+        }
+        return $out;
+    }
+    if ($kind eq 'vector') {
+        for my $item (@{ $node->{values} }) {
+            _collect_unbound_refs($item, $bindings, $resolving, $options, $out);
+        }
+        return $out;
+    }
+    if ($kind eq 'unary') {
+        return _collect_unbound_refs($node->{argument}, $bindings, $resolving, $options, $out);
+    }
+    if ($kind eq 'binary') {
+        _collect_unbound_refs($node->{left}, $bindings, $resolving, $options, $out);
+        return _collect_unbound_refs($node->{right}, $bindings, $resolving, $options, $out);
+    }
+    return $out;
+}
+
+sub _resolve_ref_group {
+    my ($group, $bindings, $resolving, $options) = @_;
+    my $out = [];
+    for my $ref (@$group) {
+        _collect_unbound_refs(
+            { kind => 'identifier', name => $ref->{name}, loc => $ref->{loc} },
+            $bindings, $resolving, $options, $out);
+    }
+    return $out;
+}
+
+sub _flatten_partial_refs {
+    my ($partial_args) = @_;
+    my $refs = [];
+    for my $group (@{ $partial_args->{positional} }) {
+        _add_unique_ref($refs, $_) for @$group;
+    }
+    for my $group (values %{ $partial_args->{named} }) {
+        _add_unique_ref($refs, $_) for @$group;
+    }
+    return $refs;
+}
+
 # Mirrors compiler.js resolveArgValue: only a `let`-bound value-binding
 # identifier substitutes its non-finite Number value through the JSON form
 # (null for Infinity/-Infinity/NaN, 0 for -0); every other node keeps the
@@ -1469,18 +1577,61 @@ sub compile_dsl {
         my $value = $binding->{value};
         if (ref $value eq 'HASH' && ($value->{kind} // '') eq 'Call'
             && $value->{name} !~ /\A(?:osc|midi|audio)\z/) {
+            # Collect the unbound refs that survive declaration-time
+            # substitution before captureHexColors rewrites hex arguments;
+            # partial and call lets refuse direct and indirect cycles here
+            # (compiler.js declareBinding, GAP-055).
+            my ($positional, $named) = _call_args_by_slot($value->{args});
+            my $resolving = [ $binding->{name} ];
+            my $options = { throw_on_cycle => 1 };
+            my @own_positional = map {
+                _collect_unbound_refs($_->{value}, \%bindings, $resolving, $options)
+            } @$positional;
+            my %own_named = map {
+                $_ => _collect_unbound_refs($named->{$_}{value}, \%bindings, $resolving, $options)
+            } keys %$named;
             my $call = _capture_hex_colors($value, \%bindings);
             my $previous = $bindings{ $call->{name} };
+            my $partial_args = { positional => \@own_positional, named => \%own_named };
             if ($previous && $previous->{kind} eq 'partial') {
                 $call = _merge_partial($previous->{call}, $call);
+                # Other partial arguments keep their existing use-site
+                # resolution; their recorded refs join the cycle check.
+                $partial_args = {
+                    positional => [ @{ $previous->{partialArgs}{positional} }, @own_positional ],
+                    named      => { %{ $previous->{partialArgs}{named} }, %own_named },
+                };
             }
             elsif ($previous && $previous->{kind} eq 'alias') {
                 $call = { %$call, name => $previous->{name} };
             }
-            $bindings{ $binding->{name} } = { kind => 'partial', call => $call };
+            $bindings{ $binding->{name} } = {
+                kind => 'partial', call => $call, partialArgs => $partial_args,
+                unboundRefs => _flatten_partial_refs($partial_args),
+            };
             return;
         }
         if (my $alias = $alias_binding->($value)) {
+            if (($alias->{kind} // '') eq 'partial') {
+                # A partial alias re-resolves the stored partial's unbound
+                # refs against the bindings visible now, still refusing
+                # declaration-time cycles through the alias (GAP-055).
+                my $resolving = [ $binding->{name}, $value->{name} ];
+                my $options = { throw_on_cycle => 1 };
+                my $partial_args = {
+                    positional => [ map {
+                        _resolve_ref_group($_, \%bindings, $resolving, $options)
+                    } @{ $alias->{partialArgs}{positional} } ],
+                    named => { map {
+                        $_ => _resolve_ref_group($alias->{partialArgs}{named}{$_}, \%bindings, $resolving, $options)
+                    } keys %{ $alias->{partialArgs}{named} } },
+                };
+                $bindings{ $binding->{name} } = {
+                    %$alias, partialArgs => $partial_args,
+                    unboundRefs => _flatten_partial_refs($partial_args),
+                };
+                return;
+            }
             $bindings{ $binding->{name} } = $alias;
             return;
         }
@@ -1492,8 +1643,12 @@ sub compile_dsl {
             && !defined _resolve_effect($value->{name}, $ast->{search}, $effects)) {
             _throw("Variable used before assignment: '$value->{name}'", $value->{loc});
         }
+        # Value lets record their surviving unbound refs without throwing;
+        # use-site resolution keeps the existing cycle report.
+        my $unbound_refs = _collect_unbound_refs($value, \%bindings, [ $binding->{name} ], { throw_on_cycle => 0 });
         $bindings{ $binding->{name} } = {
-            kind => 'value', expr => _capture_hex_colors($value, \%bindings), resolved => 0, value => undef,
+            kind => 'value', expr => _capture_hex_colors($value, \%bindings),
+            resolved => 0, value => undef, unboundRefs => $unbound_refs,
         };
     };
 

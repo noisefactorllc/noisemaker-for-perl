@@ -42,11 +42,29 @@ if (defined $ENV{NM_CHANGED_FILES} && $ENV{NM_CHANGED_FILES} =~ /\S/) {
         close $fh;
         for my $f (@changed) {
             (my $base = $f) =~ s{.*/}{};
-            if (index($content, $f) >= 0
-                || (length($base) >= 8 && $base ne $f && index($content, $base) >= 0)) {
-                $selected{$t} = 1;
-                last;
+            my @forms = ($f, $base);
+            # A changed lib/*.pm module is exercised by name as well as by
+            # path: match its ::-joined module name (e.g.
+            # Math::Fractal::Noisemaker::DSL for lib/Math/Fractal/.../DSL.pm).
+            if ($f =~ m{\blib/(.+)\.pm\z}) {
+                (my $module = $1) =~ s{/}{::}g;
+                push @forms, $module;
             }
+            for my $form (@forms) {
+                my $try = $form;
+                my $match;
+                if (length($try) >= 8 && $try ne $f) {
+                    $match = index($content, $try) >= 0;
+                }
+                else {
+                    $match = index($content, $f) >= 0;
+                }
+                if ($match) {
+                    $selected{$t} = 1;
+                    last;
+                }
+            }
+            last if $selected{$t};
         }
     }
     @tests = sort keys %selected;

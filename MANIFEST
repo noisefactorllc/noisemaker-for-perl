@@ -412,3 +412,4 @@ t/38-remap.t
 t/39-pass-viewport.t
 t/40-dsl-nonfinite-params.t
 t/41-dsl-nonfinite-palette3d.t
+t/42-dsl-let-cycles.t
