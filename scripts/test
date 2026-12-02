@@ -43,6 +43,9 @@ if (defined $ENV{NM_CHANGED_FILES} && $ENV{NM_CHANGED_FILES} =~ /\S/) {
         for my $f (@changed) {
             (my $base = $f) =~ s{.*/}{};
             my @forms = ($f, $base);
+            # A changed lib/*.pm module is exercised by name as well as by
+            # path: match its ::-joined module name (e.g.
+            # Math::Fractal::Noisemaker::DSL for lib/Math/Fractal/.../DSL.pm).
             if ($f =~ m{\blib/(.+)\.pm\z}) {
                 (my $module = $1) =~ s{/}{::}g;
                 push @forms, $module;
