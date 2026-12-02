@@ -63,7 +63,17 @@ subtest 'commas and IO syntax' => sub {
     for my $call ('solid([1,,0])', 'solid([,1,0])', 'solid([1,0,,])', 'noise(,)', 'noise(12,,)', 'noise(scaleX: ,)') {
         rejects("$call.write(o0)", qr/Expected DSL value/, "missing element: $call");
     }
-    for my $body ('noise(1, _id: "n").write(o0)', 'noise(seed: 1, 2).write(o0)', 'noise({seed: 1}).write(o0)',
+    # Mixed positional and named arguments compile (GAP-065): keywords claim
+    # their own slots and positionals fill the remaining unclaimed slots.
+    for my $body ('noise(1, _id: "n").write(o0)', 'noise(seed: 1, 2).write(o0)') {
+        my $plan = eval { compile_body($body) };
+        is("$@", '', "accepts $body") or next;
+        my $step = $plan->{chains}[0]{steps}[0];
+        is($step->{params}{type}, 1, "$body binds the positional to the first slot") if $body =~ /_id/;
+        is($step->{_id}, 'n', "$body keeps the _id metadata") if $body =~ /_id/;
+        is($step->{params}{seed}, 1, "$body keeps the keyword's slot") if $body =~ /seed/;
+    }
+    for my $body ('noise({seed: 1}).write(o0)',
                   q{noise(1 '+' 2).write(o0)},
                   'noise().write(o0,)', 'noise().write(surface: o0, _id: "x")', 'noise().write(o0, _id: "x",)',
                   'noise().write(o0, other: "x")', 'noise3d().write3d(vol0, geo0, other: "x")',
@@ -127,6 +137,11 @@ subtest 'hex capture and indexed RGB expansion' => sub {
         ["let t = rgbprobe(#f00)\nlet u = t(g: 0.25)", "u(_id: 'u')", {r=>1,g=>0.25,b=>0}],
         ["let t = rgbprobe(r: 0.25)\nlet u = t(#f00, 0.6)", "u(_id: 'u')", {r=>0.25,g=>0.6}],
         ["let t = rgbprobe(_id: 't')", 't(#f00)', {r=>1,g=>0,b=>0}],
+        # Mixed calls splat the positional hex at the r slot and let keywords
+        # claim their own slots around it (GAP-065).
+        ['', 'rgbprobe(#f00, r: 0.25)', {r=>0.25,g=>0,b=>0}],
+        ['', 'rgbprobe(#f00, 0.5, g: 0.25)', {r=>1,g=>0.25,b=>0,a=>0.5}],
+        ['', 'rgbprobe(r: 0.25, #f00, 0.5)', {r=>0.25,g=>0,b=>0,a=>0.5}],
     ) {
         my ($prefix, $call, $expected) = @$case;
         my $actual = eval { steps("$prefix\nnoise().$call.write(o0)", \%registry)->[1]{params} };
@@ -142,6 +157,57 @@ subtest 'hex capture and indexed RGB expansion' => sub {
     like("$@", qr/Parameter "r" must be a finite number/, 'an array literal does not expand into scalar RGB slots');
     is(ref(parse_dsl('search synth; solid(#f00).write(o0)')->{chains}[0]{calls}[0]{args}[0]{value}), 'ARRAY',
        'hex literal remains a plain array reference in the public AST');
+};
+
+subtest 'mixed calls bind positionals to unclaimed slots' => sub {
+    # Keywords claim their own slots; positionals shift left-to-right into
+    # unclaimed slots, at the call site and through mixed partials (port of
+    # test/dsl-stable-list-binding.test.js; the NM_REFERENCE_ROOT leg stays in
+    # noisemaker-for-cpu's own suite).
+    for my $body ('noise(10, scaleY: 20).write(o0)', 'noise(scaleY: 20, 10).write(o0)') {
+        is_deeply(steps($body)->[0]{params}, { type => 10, scaleY => 20 }, $body);
+    }
+    for my $body ('solid().blendMode(noise(), mix: 0.5).write(o0)',
+                  'solid().blendMode(mix: 0.5, noise()).write(o0)') {
+        my $step = steps($body)->[1];
+        is($step->{effect_id}, 'mixer/blendMode', "$body effect");
+        is($step->{params}{mix}, 0.5, "$body mix");
+        is_deeply($step->{surfaces}{tex}, ['surface', 'inline:0'], "$body chain argument");
+        is(scalar @{ $step->{inline_chains} }, 1, "$body one inline chain");
+        is($step->{inline_chains}[0]{chain}{steps}[0]{effect_id}, 'synth/noise', "$body inline generator");
+    }
+    is_deeply(steps('noise(type: 10, 4).write(o0)')->[0]{params}, { type => 10, octaves => 4 },
+        'keywords claim their own slots');
+    is_deeply(steps('noise(10, octaves: 4, 25).write(o0)')->[0]{params},
+        { type => 10, octaves => 4, scaleX => 25 }, 'positionals shift into unclaimed slots');
+    is_deeply(steps('noise(type: 1, type: 2, 4).write(o0)')->[0]{params}, { type => 2, octaves => 4 },
+        'the last duplicate keyword wins without consuming a positional slot');
+    my $descriptor = steps('noise(scaleX: osc(oscKind.tri, speed: 3, 0.2)).write(o0)')->[0]{params}{scaleX};
+    is_deeply(
+        [@$descriptor{qw(type oscType min max speed offset seed)}],
+        ['Oscillator', 1, 0.2, 1, 3, 0, 1],
+        'mixed osc() fills unclaimed slots left to right',
+    );
+    is_deeply(steps("let p = noise(type: 10)\np(4, seed: 7).write(o0)")->[0]{params},
+        { type => 10, octaves => 4, seed => 7 }, 'a mixed call on a named partial shifts positionals');
+    is_deeply(steps("let p = noise(type: 10, 4)\np(seed: 7).write(o0)")->[0]{params},
+        { type => 10, octaves => 4, seed => 7 }, 'a named call on a mixed partial shifts positionals');
+    {
+        my @warnings;
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
+        for my $body ('solid(#ff0000, alpha: 0.5, 0.7).write(o0)',
+                      'solid(#ff0000, alpha: 0.5, bogus()).write(o0)') {
+            my $step = eval { steps($body)->[0] };
+            is_deeply($step && $step->{params}, { color => [1, 0, 0], alpha => 0.5 }, $body)
+                or diag $@;
+            ok(!$step || !exists $step->{inline_chains}, "$body excess value never creates a chain");
+        }
+        is_deeply([map { s/\n\z//; $_ } @warnings],
+            [("Too many positional arguments for solid(): 'solid' takes 2") x 2],
+            'warns once per excess call');
+    }
+    rejects('noise(10, bogus: 1).write(o0)', qr/Unknown parameter "bogus"/,
+        'unknown named parameters in mixed calls are still refused');
 };
 
 done_testing;

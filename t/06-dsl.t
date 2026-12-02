@@ -122,11 +122,14 @@ like(
     qr/Generator chain must end with write/,
     'error: generator chain must end with write'
 );
-like(
-    err_str(sub { parse_dsl("search synth\nnoise(4, seed: 2).write(o0)") }),
-    qr/Cannot mix positional and named arguments/,
-    'error: cannot mix positional and named arguments'
-);
+{
+    # Mixed positional and named arguments now compile: keywords claim their
+    # own slots and positionals fill the remaining unclaimed slots
+    # (test/dsl.test.js).
+    my $plan = compile_dsl("search synth\nnoise(4, seed: 2).write(o0)\nrender(o0)", $effects);
+    is_deeply($plan->{chains}[0]{steps}[0]{params}, { type => 4, seed => 2 },
+        'mixed positional and named arguments compile');
+}
 like(
     err_str(sub { parse_dsl("search synth\nnoise().write(o9)") }),
     qr/Surface reference must be o0 through o7/,
@@ -342,15 +345,19 @@ like(
 );
 
 {
-    # A let may reference a later let inside its value expression.
+    # A let may reference a later let inside its value expression. The value
+    # must survive parse-time arithmetic (GAP-060), so the port of
+    # test/dsl-let-order.test.js reads the later let through an osc() field.
     my $dsl = <<'DSL';
 search synth
-let a = b + 1
+let a = osc(type: oscKind.sine, speed: b)
 let b = 5
 noise(scaleX: a).write(o0)
 DSL
     my $plan = compile_dsl($dsl, $effects);
-    is($plan->{chains}[0]{steps}[0]{params}{scaleX}, 6, 'let: forward reference inside a value expression');
+    my $descriptor = $plan->{chains}[0]{steps}[0]{params}{scaleX};
+    is($descriptor->{type}, 'Oscillator', 'let: forward reference inside a value expression');
+    is($descriptor->{speed}, 5, 'let: the later let resolves inside the call arguments');
 }
 
 my $bare_pending_dsl = <<'DSL';
@@ -386,8 +393,8 @@ DSL
 
 my $cycle_dsl = <<'DSL';
 search synth
-let a = b + 1
-let b = a + 1
+let a = osc(type: oscKind.sine, speed: b)
+let b = osc(type: oscKind.tri, speed: a)
 noise(scaleX: a).write(o0)
 DSL
 like(
@@ -406,5 +413,28 @@ like(
     qr/Variable used before assignment: 'x'/,
     'let: a let whose bare identifier names nothing resolvable reports S003 at declaration',
 );
+
+# GAP-060: the parser evaluates arithmetic at parse time and requires numeric
+# operands (port of test/dsl-let-order.test.js; the NM_REFERENCE_ROOT leg
+# against the reference compiler stays in noisemaker-for-cpu's own suite).
+{
+    for my $body (
+        "let n = 2\nnoise(scaleX: n + 1).write(o0)",
+        "let n = 2\nlet m = n + 1\nnoise(scaleX: m).write(o0)",
+        "let n = 2\nnoise(scaleX: 1 + n).write(o0)",
+        "let n = 2\nnoise(scaleX: -n).write(o0)",
+        "noise(scaleX: true + 1).write(o0)",
+    ) {
+        my $err = eval { compile_dsl("search synth, filter\n$body\nrender(o0)", $effects); 1 } ? '' : $@;
+        like($err, qr/Expected number/, "arithmetic refuses: $body");
+    }
+
+    my $plan = compile_dsl("search synth\nnoise(scaleX: 2 + 1).write(o0)\nrender(o0)", $effects);
+    is($plan->{chains}[0]{steps}[0]{params}{scaleX}, 3, 'literal arithmetic compiles');
+    $plan = compile_dsl("search synth\nlet m = 2 * 3 - 1\nnoise(scaleX: m).write(o0)\nrender(o0)", $effects);
+    is($plan->{chains}[0]{steps}[0]{params}{scaleX}, 5, 'literal arithmetic resolves through a let');
+    $plan = compile_dsl("search synth\nlet n = 2\nnoise(scaleX: +n).write(o0)\nrender(o0)", $effects);
+    is($plan->{chains}[0]{steps}[0]{params}{scaleX}, 2, 'unary plus passes the identifier through');
+}
 
 done_testing();

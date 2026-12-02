@@ -295,6 +295,20 @@ package Math::Fractal::Noisemaker::DSL::_Parser;
 *_throw    = \&Math::Fractal::Noisemaker::DSL::_throw;
 *_location = \&Math::Fractal::Noisemaker::DSL::_location;
 
+# GAP-060: upstream's parser evaluates arithmetic at parse time and requires
+# numeric operands (toNumber in shaders/src/lang/parser.js). A boolean literal
+# is not a number there (typeof true is 'boolean'), so the keyword does not
+# pass either, unlike the evaluated-value paths documented in the header.
+sub _to_number {
+    my ($node, $loc) = @_;
+    if (!ref $node && defined $node && !Math::Fractal::Noisemaker::DSL::_is_boolean_literal($node)
+        && Math::Fractal::Noisemaker::DSL::_is_number($node)) {
+        return $node;
+    }
+    _throw('Expected number',
+        (ref $node eq 'HASH' && defined $node->{loc}) ? $node->{loc} : $loc);
+}
+
 sub new {
     my ($class, $tokens) = @_;
     return bless { tokens => $tokens, current => 0 }, $class;
@@ -569,12 +583,8 @@ sub parse_call {
             _throw('write() requires a positional surface before _id', _location($self->peek))
                 if $name->{lexeme} eq 'write' && $is_named && $self->peek->{lexeme} eq '_id';
             my $next_mode = $is_named ? 'named' : 'positional';
-            # Upstream's parseCall lets the midi() and audio() value calls mix
-            # positional and keyword arguments (`allowMixed`); every other call
-            # keeps one form.
-            my $allow_mixed = $name->{lexeme} eq 'midi' || $name->{lexeme} eq 'audio';
-            _throw('Cannot mix positional and named arguments', _location($self->peek))
-                if defined $mode && $mode ne $next_mode && !$allow_mixed;
+            # Upstream's parseCall sets allowMixed = true for every call: keywords claim
+            # their own slots and positionals fill remaining unclaimed slots left to right.
             $mode = (defined $mode && $mode ne $next_mode) ? 'mixed' : $next_mode;
             my $arg_name;
             if ($is_named) {
@@ -628,28 +638,32 @@ sub parse_value_expression {
         last if $prec < $min_precedence;
         my $operator = $self->{tokens}[ $self->{current} ];
         $self->{current}++;
+        my $op_loc = _location($operator);
         my $right = $self->parse_value_expression($_PRECEDENCE{ $operator->{lexeme} } + 1);
-        $left = {
-            kind     => 'binary',
-            operator => $operator->{lexeme},
-            left     => $left,
-            right    => $right,
-            loc      => _location($operator),
-        };
+        # Upstream evaluates the arithmetic here and requires numeric operands;
+        # a non-numeric operand reports 'Expected number' at its own location
+        # (or the operator's when the operand carries none).
+        my $l = _to_number($left, $op_loc);
+        my $r = _to_number($right, $op_loc);
+        my $op = $operator->{lexeme};
+        $left = $op eq '+' ? $l + $r
+            : $op eq '-' ? $l - $r
+            : $op eq '*' ? $l * $r
+            # JS division: n/0 -> +-Inf, 0/0 -> NaN (Perl's / dies on zero divide).
+            : Math::Fractal::Noisemaker::UintMath::fdiv($l, $r);
     }
     return $left;
 }
 
 sub parse_value_unary {
     my ($self) = @_;
-    if ($self->match('-', '+')) {
+    if ($self->match('+')) {
+        return $self->parse_value_unary;
+    }
+    if ($self->match('-')) {
         my $operator = $self->previous;
-        return {
-            kind     => 'unary',
-            operator => $operator->{lexeme},
-            argument => $self->parse_value_unary,
-            loc      => _location($operator),
-        };
+        my $op_loc = _location($operator);
+        return -_to_number($self->parse_value_unary, $op_loc);
     }
     return $self->parse_value_primary;
 }
@@ -792,6 +806,15 @@ sub _is_number {
     return Scalar::Util::looks_like_number($value) ? 1 : 0;
 }
 
+sub _is_string_value {
+    # A JS string value: a plain string-only scalar. Dualvar booleans and
+    # numbers do not count (compiler.js typeof value === 'string').
+    my ($value) = @_;
+    return 0 if ref $value || !defined $value;
+    my $sv = B::svref_2object(\$value);
+    return (($sv->FLAGS & B::SVf_POK) && !($sv->FLAGS & B::SVf_IOK || $sv->FLAGS & B::SVf_NOK)) ? 1 : 0;
+}
+
 sub _is_surface {
     my ($value) = @_;
     return ref $value eq 'HASH' && defined $value->{kind} && $value->{kind} eq 'surface' ? 1 : 0;
@@ -802,15 +825,195 @@ sub _is_surface {
 my %_OSC_KINDS = (sine => 0, tri => 1, saw => 2, sawInv => 3, square => 4, noise => 5, noise1d => 5, noise2d => 6);
 my @_OSC_PARAM_ORDER = ('type', 'min', 'max', 'speed', 'offset', 'seed');
 
+# GAP-100: the standard enum tables osc() type paths may name (upstream
+# std_enums.js channel/color/oscType/oscKind/midiMode/midiZone/audioBand).
+# oscKind mirrors the port's %_OSC_KINDS above.
+my %_STATIC_STD_ENUMS = (
+    channel  => { r => 0, g => 1, b => 2, a => 3 },
+    color    => { mono => 0, rgb => 1, hsv => 2 },
+    oscType  => { sine => 0, linear => 1, sawtooth => 2, sawtoothInv => 3, square => 4, noise1d => 5, noise2d => 6 },
+    oscKind  => { %_OSC_KINDS },
+    midiMode => {
+        noteChange => 0, gateNote => 1, gateVelocity => 2, triggerNote => 3, velocity => 4,
+        cc => 5, cc14 => 6, nrpn => 7, pitchBend => 8, pressure => 9, polyPressure => 10,
+    },
+    midiZone => { lower => 0, upper => 1 },
+    audioBand => { low => 0, mid => 1, high => 2, vol => 3, raw => 4 },
+);
+
+# GAP-100 sentinel for an osc() call the parser keeps as an ordinary effect
+# call (no type keyword, no leading oscKind member, keywords that are not all
+# oscillator fields): a parameter takes its default with S002 instead of
+# evaluating the call's arguments (compiler.js OSC_EFFECT_CALL).
+my $OSC_EFFECT_CALL = { kind => 'oscEffectCall' };
+sub _is_osc_effect_call { ref $_[0] eq 'HASH' && $_[0] == $OSC_EFFECT_CALL }
+
+# The compile scope is declared with the compiler below; the oscillator and
+# argument helpers reference its diagnostics, effects catalog and pending
+# chain accumulator (upstream's CompileScope fields).
+our $_SCOPE;
+
+# Mirrors upstream shaders/src/renderer/canvas.js sanitizeEnumName.
+sub _sanitize_enum_name {
+    my ($name) = @_;
+    (my $result = $name) =~ s/\s+(.)/uc($1)/ge;
+    $result =~ s/\s+//g;
+    $result =~ s/[^A-Za-z0-9_]//g;
+    return $result =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/ ? $result : undef;
+}
+
+# GAP-100 enum tables the compiler resolves osc() type member paths against:
+# every effect parameter's choices plus the standard tables, with the palette
+# entries lifted to the standard level (compiler.js enumsFor). Cached per
+# catalog, invalidated when the catalog's effect count changes.
+fieldhash my %_ENUM_TABLES;
+
+sub _enums_for {
+    my ($effects) = @_;
+    my $count = scalar keys %$effects;
+    my $cached = $_ENUM_TABLES{$effects};
+    return $cached->{tables} if $cached && $cached->{count} == $count;
+
+    my %registered;
+    my %palette;
+    my $palette_choices = $effects->{'filter/palette'}{params}{index}{choices};
+    if (ref $palette_choices eq 'HASH') {
+        for my $name (keys %$palette_choices) {
+            my $val = $palette_choices->{$name};
+            $palette{$name} = $val if $name !~ /:\z/ && defined $val;
+        }
+    }
+    for my $effect_id (keys %$effects) {
+        my $spec = $effects->{$effect_id};
+        next unless ref $spec eq 'HASH';
+        my ($namespace, $func) = $effect_id =~ /\A([^\/]+)\/(.+)\z/s or next;
+        my $params = $spec->{params} or next;
+        for my $param_name (keys %$params) {
+            my $param = $params->{$param_name};
+            next unless ref $param eq 'HASH';
+            my $choices = $param->{choices};
+            next unless ref $choices eq 'HASH';
+            next if $param->{enum} || $param->{enumPath};
+            my $table = $registered{$namespace}{$func}{$param_name} ||= {};
+            for my $choice_name (keys %$choices) {
+                my $val = $choices->{$choice_name};
+                next if $choice_name =~ /:\z/ || !defined $val;
+                $table->{$choice_name} = $val;
+                my $sanitized = _sanitize_enum_name($choice_name);
+                $table->{$sanitized} = $val if defined $sanitized && $sanitized ne $choice_name;
+            }
+        }
+    }
+    my %standard = (%_STATIC_STD_ENUMS, palette => \%palette);
+    $_ENUM_TABLES{$effects} = { count => $count, tables => { registered => \%registered, standard => \%standard } };
+    return $_ENUM_TABLES{$effects}{tables};
+}
+
+# GAP-100 member-path resolution against the enum tables (compiler.js
+# resolveEnumPath): the first segment names a namespace table or a standard
+# table, later segments descend; a miss anywhere yields undef.
+sub _resolve_enum_path {
+    my ($segments, $effects) = @_;
+    return undef unless ref $segments eq 'ARRAY' && @$segments;
+    my ($head, @rest) = @$segments;
+    my $tables = _enums_for($effects);
+    my $cur;
+    if (exists $tables->{registered}{$head}) { $cur = $tables->{registered}{$head} }
+    elsif (exists $tables->{standard}{$head}) { $cur = $tables->{standard}{$head} }
+    else { return undef }
+    for my $part (@rest) {
+        if (ref $cur eq 'HASH' && exists $cur->{$part}) { $cur = $cur->{$part} }
+        else { return undef }
+    }
+    return $cur;
+}
+
+# Upstream resolveAutomationEnum(node.oscType, 'oscKind', 0, 0..6, 'osc', 'type'):
+# a number, an enum member path or a bare oscKind name gives the kind it names
+# when that is one of 0 to 6. Anything else gives undef, and the caller falls
+# back to 0 with S002.
+sub _osc_type_of {
+    my ($raw_type, $effects) = @_;
+    my $kind;
+    if (_is_number($raw_type)) {
+        $kind = 0 + $raw_type;
+    }
+    elsif (_is_string_value($raw_type)) {
+        if (index($raw_type, '.') >= 0) {
+            $kind = _resolve_enum_path([split /\./, $raw_type], $effects);
+        }
+        else {
+            $kind = exists $_OSC_KINDS{$raw_type} ? $_OSC_KINDS{$raw_type} : undef;
+        }
+    }
+    return (defined $kind && looks_like_number($kind)
+        && $kind == int($kind) && $kind >= 0 && $kind <= 6) ? 0 + $kind : undef;
+}
+
+# The name upstream's pushDiag appends to the S002 message (extractIdentifierName):
+# an identifier or member path, or the literal's value, with `[Type]` when the
+# value is falsy or the node has none. $meta carries the boolean provenance the
+# port's boolean lowering would otherwise lose (see _evaluate_value).
+sub _osc_type_label {
+    my ($raw_type, $node, $meta) = @_;
+    return 'osc' if _is_osc_effect_call($raw_type);
+    if (defined $meta && exists $meta->{fromBool}) {
+        return $meta->{fromBool} ? 'true' : '[Boolean]';
+    }
+    if (_is_string_value($raw_type)) { return "$raw_type" }
+    if (_is_number($raw_type)) {
+        if ($raw_type != 0 && $raw_type == $raw_type) {
+            # JS String(number): Infinity spells out its name; Perl prints 'Inf'.
+            return POSIX::isinf($raw_type) ? ($raw_type > 0 ? 'Infinity' : '-Infinity') : "$raw_type";
+        }
+        return '[Number]';
+    }
+    if (ref $node eq 'ARRAY' && $_HEX_COLORS{$node}) {
+        my @values = @$node;
+        push @values, 1 if @values == 3;
+        return join(',', @values);
+    }
+    if (ref $raw_type eq 'ARRAY') {
+        return (ref $node eq 'HASH' && ($node->{kind} // '') eq 'vector') ? "vec$node->{width}" : '[ArrayLiteral]';
+    }
+    if (is_automation_value($raw_type)) { return '[Oscillator]' }
+    my $node_type = (ref $node eq 'HASH' && ($node->{kind} // '') eq 'Call')
+        ? ({ osc => 'Oscillator', midi => 'Midi', audio => 'Audio' }->{ $node->{name} // '' } // 'unknown')
+        : 'unknown';
+    return "[$node_type]";
+}
+
+# GAP-100: upstream's parser keeps osc() an oscillator only when it has a
+# `type:` keyword, an oscKind member as its first positional, no arguments at
+# all, or keywords that are all oscillator fields. Any other osc() stays a
+# call to an effect named `osc`, which a parameter gives its default with
+# S002, without evaluating the call's arguments.
+sub _is_oscillator_call {
+    my ($call) = @_;
+    my (@positional, @named);
+    for my $arg (@{ $call->{args} }) {
+        if (defined $arg->{name}) { push @named, $arg }
+        else { push @positional, $arg }
+    }
+    my $first = @positional ? $positional[0]{value} : undef;
+    return 1 if grep { ($_->{name} // '') eq 'type' } @named;
+    return 1 if ref $first eq 'HASH' && ($first->{kind} // '') eq 'identifier'
+        && index($first->{name} // '', 'oscKind.') == 0;
+    return 1 if !@positional && !@named;
+    return 1 if @named && !grep { my $kw = $_->{name} // ''; !grep { $_ eq $kw } @_OSC_PARAM_ORDER } @named;
+    return 0;
+}
+
 # Compiles an `osc(...)` value-position call into the automation value shape the
 # runtime evaluator consumes ({type: 'Oscillator', oscType, min, max, speed,
 # offset, seed}), mirroring upstream's parser transformOscInvocation plus the
 # validator's compileAutomationDescriptor: positional args fill
 # type/min/max/speed/offset/seed in order, kwargs select by name, every field
 # defaults as upstream defaults, min/max clamp into [0,1], nested osc() fields
-# are allowed, and the oscType resolves from an integer 0..6 or an oscKind name
-# (bare or oscKind-qualified). Invalid programs throw DslError, as everywhere
-# else in this compiler.
+# are allowed, positionals past the sixth slot are dropped and never
+# evaluated, and the oscType resolves as upstream resolveAutomationEnum does
+# (see _osc_type_of). Invalid programs throw DslError, as everywhere else in
+# this compiler.
 sub _compile_oscillator {
     my ($call, $bindings, $depth) = @_;
     my $loc = $call->{loc};
@@ -818,40 +1021,46 @@ sub _compile_oscillator {
         _throw("Automation nesting exceeds the maximum depth of " . MAX_AUTOMATION_DEPTH, $loc);
     }
     my %fields;
-    my $args = $call->{args};
-    if (($call->{argMode} || '') eq 'named') {
-        for my $arg (@$args) {
-            my $name = $arg->{name};
-            unless (grep { $_ eq $name } @_OSC_PARAM_ORDER) {
-                _throw("osc() unknown parameter '$name'; valid: " . join(', ', @_OSC_PARAM_ORDER), $loc);
+    my @positional;
+    for my $arg (@{ $call->{args} }) {
+        if (defined $arg->{name}) {
+            unless (grep { $_ eq $arg->{name} } @_OSC_PARAM_ORDER) {
+                _throw("osc() unknown parameter '$arg->{name}'; valid: " . join(', ', @_OSC_PARAM_ORDER), $loc);
             }
-            $fields{$name} = $arg->{value};
+            $fields{ $arg->{name} } = $arg->{value};
+        }
+        else {
+            push @positional, $arg->{value};
         }
     }
-    else {
-        for my $index (0 .. $#$args) {
-            $fields{ $_OSC_PARAM_ORDER[$index] } = $args->[$index]{value} if $index < @_OSC_PARAM_ORDER;
+    # Positionals left after the six slots are filled bind to nothing and are
+    # never evaluated, with no diagnostic (upstream transformOscInvocation).
+    my $pos = 0;
+    for my $param_name (@_OSC_PARAM_ORDER) {
+        if (!exists $fields{$param_name} && $pos < scalar @positional) {
+            $fields{$param_name} = $positional[ $pos++ ];
         }
     }
 
-    my $raw_type = !exists $fields{type} ? 0 : _evaluate_value($fields{type}, $bindings, $depth + 1);
-    my $osc_type;
-    if (_is_number($raw_type)) {
-        if ($raw_type != int($raw_type) || $raw_type < 0 || $raw_type > 6) {
-            _throw('osc() type must resolve to a supported oscKind value (0-6)', $loc);
-        }
-        $osc_type = 0 + int($raw_type);
+    my $meta = { fromString => 0 };
+    my $raw_type = !exists $fields{type} ? 0 : _evaluate_value($fields{type}, $bindings, $depth + 1, $meta);
+    if (_is_string_value($raw_type) && $meta->{fromString}) {
+        my $base = 'String literal not allowed for osc() type';
+        my $message = (length $raw_type && index($base, $raw_type) < 0) ? "$base: '$raw_type'" : $base;
+        _throw($message, (ref $fields{type} eq 'HASH' && $fields{type}{loc}) ? $fields{type}{loc} : $loc, 'S001');
     }
-    elsif (!ref $raw_type && defined $raw_type && !looks_like_number($raw_type) && length($raw_type)) {
-        my $kind_name = $raw_type;
-        $kind_name =~ s/\AoscKind\.//;
-        unless (exists $_OSC_KINDS{$kind_name}) {
-            _throw("osc() type must resolve to a supported oscKind value; got \"$raw_type\"", $loc);
-        }
-        $osc_type = $_OSC_KINDS{$kind_name};
-    }
-    else {
-        _throw('osc() type must resolve to a supported oscKind value', $loc);
+    my $is_bool = exists $meta->{fromBool};
+    my $osc_type = $is_bool ? undef : _osc_type_of($raw_type, $_SCOPE ? $_SCOPE->{effects} : undef);
+    if (!defined $osc_type) {
+        my $base = 'osc() type must resolve to a supported enum value';
+        my $label = _osc_type_label($raw_type, _bound_expression($fields{type}, $bindings), $meta);
+        my $message = (length $label && index($base, $label) < 0) ? "$base: '$label'" : $base;
+        push @{ $_SCOPE->{diagnostics} }, {
+            code     => 'S002',
+            severity => 'warning',
+            message  => $message,
+        };
+        $osc_type = 0;
     }
 
     my $number_field = sub {
@@ -894,26 +1103,39 @@ sub _compile_automation_call {
 
 # GAP-046 compile scope (upstream's CompileScope): search/effects for nested
 # inline chains, the chain-argument accumulator (pending is non-null only while
-# a chain call's arguments resolve, exactly upstream's bindings.pending) and
-# the hidden-surface counter. Dynamically scoped so every nested compile sees
-# its enclosing chain's accumulator.
-our $_SCOPE;
+# a chain call's arguments resolve, exactly upstream's bindings.pending),
+# diagnostics (GAP-100) and the hidden-surface counter. Dynamically scoped so
+# every nested compile sees its enclosing chain's accumulator; declared above
+# the oscillator helpers, which read its diagnostics and catalog.
 
 sub _evaluate_value {
-    my ($value, $bindings, $osc_depth) = @_;
+    my ($value, $bindings, $osc_depth, $meta) = @_;
     $osc_depth = 0 unless defined $osc_depth;
     if (ref $value eq 'ARRAY') {
         return [map { _evaluate_value($_, $bindings, $osc_depth) } @$value];
     }
     if (_is_boolean_literal($value)) {
         # A boolean literal lowers to 1/0 where a raw value is consumed
-        # (effect args, let bindings, osc() number fields).
+        # (effect args, let bindings, osc() number fields). $meta keeps the
+        # boolean provenance the lowering erases, so the osc() type path can
+        # report it exactly as compiler.js sees the JS boolean.
+        if ($meta) { $meta->{fromBool} = ($value eq 'true') ? 1 : 0 }
         return 0 + $value;
+    }
+    if (!ref $value) {
+        if (_is_string_value($value)) {
+            $meta->{fromString} = 1 if $meta;
+            return $value;
+        }
+        return $value;
     }
     return $value unless ref $value eq 'HASH';
     my $kind = defined $value->{kind} ? $value->{kind} : '';
     if ($kind eq 'surface') { return $value }
     if ($kind eq 'Call') {
+        if (($value->{name} // '') eq 'osc' && !_is_oscillator_call($value)) {
+            return $OSC_EFFECT_CALL;
+        }
         if ($value->{name} =~ /\A(?:osc|midi|audio)\z/) { return _compile_automation_call($value, $bindings, $osc_depth) }
         _throw("Unsupported DSL value $kind \"$value->{name}\"", $value->{loc});
     }
@@ -929,15 +1151,28 @@ sub _evaluate_value {
             # order lets reassign by name; a cycle reports the resolving
             # chain (compiler.js evaluateValue).
             $_RESOLVING //= [];
-            return $binding->{value} if $binding->{resolved};
+            if ($binding->{resolved}) {
+                if ($meta) {
+                    $meta->{fromString} = 1 if $binding->{fromString};
+                    $meta->{fromBool} = $binding->{fromBool} if exists $binding->{fromBool};
+                }
+                return $binding->{value};
+            }
             if (grep { $_ eq $name } @$_RESOLVING) {
                 _throw('Automation cycle detected: ' . join(' -> ', @$_RESOLVING, $name), $value->{loc});
             }
             push @$_RESOLVING, $name;
-            my $evaluated = _evaluate_value($binding->{expr}, $bindings, $osc_depth);
+            my $binding_meta = { fromString => 0 };
+            my $evaluated = _evaluate_value($binding->{expr}, $bindings, $osc_depth, $binding_meta);
             pop @$_RESOLVING;
             $binding->{value} = $evaluated;
+            $binding->{fromString} = $binding_meta->{fromString};
+            $binding->{fromBool} = $binding_meta->{fromBool} if exists $binding_meta->{fromBool};
             $binding->{resolved} = 1;
+            if ($meta) {
+                $meta->{fromString} = 1 if $binding->{fromString};
+                $meta->{fromBool} = $binding->{fromBool} if exists $binding->{fromBool};
+            }
             return $evaluated;
         }
         if ($_PENDING_NAMES && $_PENDING_NAMES->{$name}) {
@@ -1140,19 +1375,94 @@ sub _resolve_arg_value {
 
 sub _resolve_args {
     my ($args, $bindings, $call, $spec) = @_;
+    my $positional = 0;
+    my @groups;
     my @resolved;
-    for my $index (0 .. $#$args) {
-        my $arg = $args->[$index];
+    my $diagnostics = $_SCOPE->{diagnostics};
+    for my $arg (@$args) {
+        my $start = scalar @$diagnostics;
+        # Positionals bind left to right over the definition's parameter names;
+        # keywords carry their own name (compiler.js resolveArgs). The cursor
+        # advances past the definition's end, where the written name is undef.
+        my $written = defined $arg->{name}
+            ? $arg->{name}
+            : ($spec ? $spec->{paramOrder}[ $positional++ ] : undef);
+        my $name = ($spec && $spec->{paramAliases} && defined $written
+                && exists $spec->{paramAliases}{$written})
+            ? $spec->{paramAliases}{$written} : $written;
         my $expr = _bound_expression($arg->{value}, $bindings);
         if ($spec && ref $expr eq 'HASH' && $expr->{kind} eq 'Chain'
             && grep { $_->{kind} ne 'Call' || $_->{name} eq 'read' || $_->{name} eq 'read3d' } @{ $expr->{calls} }) {
-            my $name = $arg->{name} // $spec->{paramOrder}[$index];
-            $name = $spec->{paramAliases}{$name} // $name if $spec->{paramAliases} && defined $arg->{name};
             _throw("Chain for argument '$name' in $call->{name}() may contain only effect calls", $expr->{loc}, 'S001');
         }
-        push @resolved, { %$arg, value => _resolve_arg_value($arg->{value}, $bindings, _evaluate_value($arg->{value}, $bindings)) };
+        my $resolved = _resolve_arg_value($arg->{value}, $bindings, _evaluate_value($arg->{value}, $bindings));
+        # GAP-100: a non-oscillator osc() call in a parameter position takes the
+        # parameter's declared default per its type (compiler.js resolveArgs).
+        my $param = ($spec && defined $name && exists $spec->{params}{$name})
+            ? $spec->{params}{$name} : undef;
+        if ($param && _is_osc_effect_call($resolved)) {
+            my $type = defined $param->{type} ? $param->{type} : '';
+            if ($type eq 'string') {
+                my $loc = (ref $arg->{value} eq 'HASH' && $arg->{value}{loc})
+                    ? $arg->{value}{loc}
+                    : (defined $arg->{loc} ? $arg->{loc} : $call->{loc});
+                _throw("String parameter '$name' requires a quoted string literal, got Call", $loc, 'S001');
+            }
+            elsif ($type eq 'bool' || $type eq 'boolean') {
+                push @$diagnostics, {
+                    code     => 'S002',
+                    severity => 'warning',
+                    message  => "Argument out of range for '$name' in $call->{name}()",
+                };
+                $resolved = exists $param->{default} ? _js_boolean($param->{default}) : 0;
+            }
+            elsif ($type eq 'member' || $type eq 'enum') {
+                $resolved = $param->{default} if exists $param->{default};
+            }
+            elsif (exists $param->{default}
+                && grep { $_ eq $type } ('float', 'int', 'palette', 'color', 'vec4', 'vec3', 'vec2', 'mat3')) {
+                push @$diagnostics, {
+                    code     => 'S002',
+                    severity => 'warning',
+                    message  => "Argument out of range for '$name' in $call->{name}()",
+                };
+                $resolved = $param->{default};
+            }
+        }
+        # Diagnostics follow the parameter's definition order regardless of the
+        # call's argument order: group per argument, sort by the parameter's
+        # index (JS Array.sort is stable, so ties keep argument order).
+        push @groups, {
+            index   => $spec ? _param_order_index($spec->{paramOrder}, $name) : 0,
+            seq     => scalar @groups,
+            entries => [ splice(@$diagnostics, $start) ],
+        };
+        push @resolved, { %$arg, value => $resolved };
+    }
+    for my $group (sort { $a->{index} <=> $b->{index} || $a->{seq} <=> $b->{seq} } @groups) {
+        push @$diagnostics, @{ $group->{entries} };
     }
     return \@resolved;
+}
+
+# JS Array.prototype.indexOf over the definition's parameter names: the first
+# matching entry's index, or -1 (also for an undefined name).
+sub _param_order_index {
+    my ($names, $name) = @_;
+    return -1 unless defined $name;
+    for my $i (0 .. $#$names) {
+        return $i if defined $names->[$i] && $names->[$i] eq $name;
+    }
+    return -1;
+}
+
+# JS Boolean(value): false for null/undefined, 0, "" and "0"; true for every
+# other primitive and for any object reference (JSON true/false included).
+sub _js_boolean {
+    my ($value) = @_;
+    return 0 if !defined $value;
+    return 1 if ref $value;
+    return (length $value && $value ne '0' && $value == $value) ? 1 : 0;
 }
 
 sub _merge_args {
@@ -1173,9 +1483,13 @@ sub _merge_args {
         }
         else { push @positional, $arg }
     }
+    # A partial or call written mixed keeps the mixed mode, so the call binds
+    # positionals to unclaimed slots instead of by index (compiler.js
+    # mergeArgs); non-mixed merges keep index binding.
+    my $written_mixed = (($stored->{argMode} // '') eq 'mixed') || (($call->{argMode} // '') eq 'mixed');
     my $merged = { %$call, name => $stored->{name}, args => [@positional, @named{@order}],
-                   argMode => @positional ? 'merged' : 'named' };
-    if (@positional && grep { defined $_->{name} && $_->{name} !~ /\A_(?:id|skip)\z/ } @{ $stored->{args} }) {
+                   argMode => @positional ? ($written_mixed ? 'mixed' : 'merged') : 'named' };
+    if (!$written_mixed && @positional && grep { defined $_->{name} && $_->{name} !~ /\A_(?:id|skip)\z/ } @{ $stored->{args} }) {
         $merged->{colorSplatLimit} = $stored->{colorSplatLimit} // scalar grep { !defined $_->{name} } @{ $stored->{args} };
     }
     return $merged;
@@ -1192,6 +1506,56 @@ sub _merge_partial {
 sub _effect_arguments {
     my ($call, $spec, $bindings) = @_;
     my $names = $spec->{paramOrder};
+    # GAP-065: a mixed call binds keywords to their own slots and positionals
+    # to the remaining unclaimed slots left to right (compiler.js
+    # effectArguments). Excess positionals warn and are discarded before their
+    # values are evaluated or inline chains compiled; unknown keywords bind no
+    # slot and are refused later by the parameter check.
+    if (($call->{argMode} // '') eq 'mixed') {
+        my @positional = grep { !defined $_->{name} } @{ $call->{args} };
+        my @named = grep { defined $_->{name} } @{ $call->{args} };
+        my $aliases = $spec->{paramAliases} // {};
+        my (%named_by, @extra_named);
+        my %param_set = map { $_ => 1 } @$names;
+        for my $arg (@named) {
+            my $canonical = exists $aliases->{ $arg->{name} } ? $aliases->{ $arg->{name} } : $arg->{name};
+            if (!$param_set{$canonical}) {
+                push @extra_named, $arg;
+                next;
+            }
+            push @{ $named_by{$canonical} }, $arg;
+        }
+        my @bound;
+        my $pos = 0;
+        my ($splat_values, $splat_arg);
+        for my $i (0 .. $#$names) {
+            my $param_name = $names->[$i];
+            my $from_keyword = exists $named_by{$param_name};
+            if ($pos < scalar @positional && $param_name eq 'r'
+                && ($spec->{params}{r}{type} // '') ne 'color'
+                && $names->[$i + 1] eq 'g' && $names->[$i + 2] eq 'b') {
+                my $color = _bound_expression($positional[$pos]{value}, $bindings);
+                if (ref $color eq 'ARRAY' && $_HEX_COLORS{$color}) {
+                    $splat_arg = $positional[ $pos++ ];
+                    $splat_values = { r => $color->[0], g => $color->[1], b => $color->[2] };
+                }
+            }
+            if ($from_keyword) {
+                push @bound, @{ $named_by{$param_name} };
+            }
+            elsif ($splat_values && exists $splat_values->{$param_name}) {
+                push @bound, { %$splat_arg, name => $param_name, value => $splat_values->{$param_name} };
+            }
+            elsif ($pos < scalar @positional) {
+                push @bound, { %{ $positional[ $pos++ ] }, name => $param_name };
+            }
+        }
+        if ($pos < scalar @positional) {
+            warn "Too many positional arguments for $call->{name}(): '$call->{name}' takes " . scalar(@$names) . "\n";
+        }
+        push @bound, @extra_named;
+        return \@bound;
+    }
     my @positional = grep { !defined $_->{name} } @{ $call->{args} };
     my @named = grep { defined $_->{name} } @{ $call->{args} };
     if (@positional > @$names) {
@@ -1548,7 +1912,8 @@ sub compile_dsl {
     # resolve lazily at first use; partials keep their call unresolved and
     # merge their arguments where they are called. One compile scope per
     # program (upstream's CompileScope).
-    local $_SCOPE = { search => $ast->{search}, effects => $effects, pending => undef, inline_count => 0 };
+    local $_SCOPE = { search => $ast->{search}, effects => $effects, pending => undef, inline_count => 0,
+                      diagnostics => [] };
 
     my %bindings;
     my @all_bindings = @{ $ast->{bindings} };
@@ -1686,6 +2051,9 @@ sub compile_dsl {
         search         => [@{ $ast->{search} }],
         chains         => \@chains,
         render_surface => $render_surface,
+        # GAP-100: the compile's S002 diagnostics in their final sorted order
+        # (compiler.js returns the same array on the frozen plan).
+        diagnostics    => [@{ $_SCOPE->{diagnostics} }],
     };
 }
 

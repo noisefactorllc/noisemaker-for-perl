@@ -148,7 +148,7 @@ sub dsl_error {
 }
 
 {
-    my $source = "search synth, filter\nnoise().threshold(level: osc(tri)).write(o0)\nrender(o0)";
+    my $source = "search synth, filter\nnoise().threshold(level: osc(type: tri)).write(o0)\nrender(o0)";
     my $early  = render_dsl($source, width => 2, height => 1, time => 0.1);
     my $mid    = render_dsl($source, width => 2, height => 1, time => 0.5);
     isnt($early->to_rgba8, $mid->to_rgba8, 'an osc() value animates across time');
@@ -162,7 +162,7 @@ sub dsl_error {
     my $raw  = evaluate_automation(
         { type => 'Oscillator', oscType => 0, min => 0, max => 1, speed => 1, offset => 0, seed => 1 }, $time);
     my $result = render_dsl(
-        "search synth, filter\nnoise().invert(mode: osc(sine)).write(o0)\nrender(o0)",
+        "search synth, filter\nnoise().invert(mode: osc(type: sine)).write(o0)\nrender(o0)",
         width => 2, height => 1, time => $time,
     );
     my $numeric = render_dsl(
@@ -184,11 +184,11 @@ sub dsl_error {
     # rewound time (the JS refreshIterationParams contract).
     my $time   = 0.25;
     my $early  = render_dsl(
-        "search synth, filter\nnoise().write(o0)\nread(o0).feedback(mix: osc(tri), iterationCount: 6).write(o1)\nrender(o1)",
+        "search synth, filter\nnoise().write(o0)\nread(o0).feedback(mix: osc(type: tri), iterationCount: 6).write(o1)\nrender(o1)",
         width => 8, height => 8, time => $time,
     );
     my $later  = render_dsl(
-        "search synth, filter\nnoise().write(o0)\nread(o0).feedback(mix: osc(tri), iterationCount: 6).write(o1)\nrender(o1)",
+        "search synth, filter\nnoise().write(o0)\nread(o0).feedback(mix: osc(type: tri), iterationCount: 6).write(o1)\nrender(o1)",
         width => 8, height => 8, time => $time + 0.5,
     );
     isnt($early->to_rgba8, $later->to_rgba8,
@@ -198,23 +198,25 @@ sub dsl_error {
 # --- compile-error contracts ---------------------------------------------------
 
 {
-    my $err = dsl_error("search synth, filter\nnoise().threshold(level: osc(wobble)).write(o0)\nrender(o0)",
-        width => 1, height => 1);
-    like($err, qr/osc\(\) type must resolve to a supported oscKind value; got "wobble"/, 'unknown kind name is a DslError');
-    $err = dsl_error("search synth, filter\nnoise().threshold(level: osc(7)).write(o0)\nrender(o0)",
-        width => 1, height => 1);
-    like($err, qr/oscKind value \(0-6\)/, 'out-of-range integer kind is a DslError');
-    $err = dsl_error("search synth, filter\nnoise().threshold(level: osc(type: sine, phase: 1)).write(o0)\nrender(o0)",
+    my $pixels = sub { render_dsl($_[0], width => 1, height => 1)->to_rgba8 };
+    # An osc() whose first positional is not an oscKind member is not an
+    # oscillator upstream: the parameter takes its default.
+    my $threshold_default = $pixels->("search synth, filter\nnoise().threshold().write(o0)\nrender(o0)");
+    is($pixels->("search synth, filter\nnoise().threshold(level: osc(wobble)).write(o0)\nrender(o0)"),
+        $threshold_default, 'a bare unknown kind name takes the parameter default');
+    is($pixels->("search synth, filter\nnoise().threshold(level: osc(7)).write(o0)\nrender(o0)"),
+        $threshold_default, 'a bare numeric kind takes the parameter default');
+    my $err = dsl_error("search synth, filter\nnoise().threshold(level: osc(type: sine, phase: 1)).write(o0)\nrender(o0)",
         width => 1, height => 1);
     like($err, qr/osc\(\) unknown parameter 'phase'; valid: type, min, max, speed, offset, seed/, 'unknown parameter is a DslError');
     $err = dsl_error("search synth, filter\nnoise().threshold(level: osc(type: sine, min: [1, 2])).write(o0)\nrender(o0)",
         width => 1, height => 1);
     like($err, qr/osc\(\) min must be a number or a nested osc\(\)/, 'non-numeric field is a DslError');
-    # A color param rejects automation (the JS EffectDefinition rejects anything
-    # but float/int at normalization); this port surfaces the rejection at
-    # parameter validation instead of compile time.
-    $err = dsl_error("search synth\nsolid(color: osc(sine)).write(o0)\nrender(o0)", width => 1, height => 1);
-    like($err, qr/does not accept an osc\(\) automation value/, 'color param rejects automation');
+    # A color param takes its declared default for a non-oscillator osc() call
+    # (S002), so the render matches the parameterless program.
+    my $solid_default = $pixels->("search synth\nsolid().write(o0)\nrender(o0)");
+    is($pixels->("search synth\nsolid(color: osc(sine)).write(o0)\nrender(o0)"),
+        $solid_default, 'a color param takes its default for a non-oscillator osc()');
 }
 
 {
@@ -303,6 +305,173 @@ sub dsl_error {
             is($value, undef, 'the parameter keeps its default');
         }
     }
+}
+
+# --- GAP-100: osc() enum resolution, excess positionals, non-oscillator
+# fallback and S002 diagnostics (port of the compile legs of
+# test/dsl-osc-automation.test.js; the NM_REFERENCE_ROOT authority legs stay
+# in noisemaker-for-cpu's own suite).
+{
+    my $effects = Math::Fractal::Noisemaker::Renderer::meta()->{effects};
+    my $compile = sub { compile_dsl("search synth, filter, mixer\n$_[0]\nrender(o0)", $effects) };
+    my $param_of = sub {
+        my ($program, $func, $name) = @_;
+        for my $chain (@{ $program->{chains} }) {
+            for my $step (@{ $chain->{steps} }) {
+                return $step->{params}{$name} if ($step->{effect_id} // '') =~ /\/\Q$func\E\z/;
+            }
+        }
+        return undef;
+    };
+    my $diags = sub { [map { { code => $_->{code}, severity => $_->{severity}, message => $_->{message} } } @{ $_[0]{diagnostics} }] };
+    my $out_of_range = sub { +{ code => 'S002', severity => 'warning', message => "Argument out of range for '$_[0]' in $_[1]()" } };
+    my $unresolved = sub {
+        +{ code => 'S002', severity => 'warning',
+           message => defined $_[0] ? "osc() type must resolve to a supported enum value: '$_[0]'"
+                                    : 'osc() type must resolve to a supported enum value' };
+    };
+    my $scale_x_default = $effects->{'synth/noise'}{params}{scaleX}{default};
+
+    # The six slots fill in order and every further positional is dropped
+    # without being evaluated or diagnosed.
+    for my $case (
+        ['osc(oscKind.sine, 0, 1, 1, 0, 1, 999)', {}],
+        ['osc(oscKind.sine, 0, 1, 1, 0, 1, 999, 5)', {}],
+        ['osc(oscKind.sine, 0, 1, 1, 0, 1, unknownVar)', {}],
+        ['osc(type: oscKind.sine, 0, 1, 1, 0, 1, 999)', {}],
+        ['osc(type: oscType.linear, 0, 1, 1, 0, 1, 7)', { oscType => 1 }],
+        ['osc(oscKind.tri, 0.2, 0.8, 2, 0.1, 3, 99)',
+            { oscType => 1, min => 0.2, max => 0.8, speed => 2, offset => 0.1, seed => 3 }],
+        ['osc(sine, 0, 1, 1, 0, 1, speed: 2)', { speed => 2, offset => 1, seed => 0 }],
+    ) {
+        my ($call, $fields) = @$case;
+        my $program = $compile->("noise(scaleX: $call).write(o0)");
+        my $value = $param_of->($program, 'noise', 'scaleX');
+        is(ref $value eq 'HASH' && $value->{type}, 'Oscillator', "$call is an oscillator");
+        my %shape = (%$value);
+        is($shape{oscType}, exists $fields->{oscType} ? $fields->{oscType} : 0, "$call oscType");
+        is($shape{min},  $fields->{min}    // 0, "$call min");
+        is($shape{max},  $fields->{max}    // 1, "$call max");
+        is($shape{speed},  $fields->{speed}  // 1, "$call speed");
+        is($shape{offset}, $fields->{offset} // 0, "$call offset");
+        is($shape{seed},   $fields->{seed}   // 1, "$call seed");
+        is_deeply($diags->($program), [], "$call diagnostics");
+    }
+
+    # An osc() call with no type keyword, no oscKind member first, and keywords
+    # other than the oscillator's own is not an oscillator: the parameter takes
+    # its default with S002.
+    for my $body (
+        'noise(scaleX: osc(sine, 0, 1, 1, 0, 1, 999)).write(o0)',
+        'noise(scaleX: osc(sine, 0, 1, 1, 0, 1)).write(o0)',
+        'noise(scaleX: osc(oscType.linear, 2, 8)).write(o0)',
+        'noise(scaleX: osc(tri)).write(o0)',
+        'noise(scaleX: osc(1, 0, 1)).write(o0)',
+        'noise(scaleX: osc(sine, foo: 1)).write(o0)',
+        'noise(scaleX: osc(sine, unknownVar)).write(o0)',
+        "let k = oscKind.sine\nnoise(scaleX: osc(k, 0, 1)).write(o0)",
+        "let o = osc(sine, 0, 1)\nnoise(scaleX: o).write(o0)",
+    ) {
+        my $program = $compile->($body);
+        is($param_of->($program, 'noise', 'scaleX'), $scale_x_default, "fallback: $body");
+        is_deeply($diags->($program), [ $out_of_range->('scaleX', 'noise') ], "fallback diagnostics: $body");
+    }
+
+    for my $case (
+        ['noise(octaves: osc(sine, 0, 1)).write(o0)', 'noise', 'octaves'],
+        ['noise(seed: osc(sine, 0, 1)).write(o0)', 'noise', 'seed'],
+        ['noise(wrap: osc(sine)).write(o0)', 'noise', 'wrap'],
+        ['noise(colorMode: osc(sine)).write(o0)', 'noise', 'colorMode'],
+        ['solid(color: osc(sine)).write(o0)', 'solid', 'color'],
+        ['noise().tint(color: osc(sine)).write(o0)', 'tint', 'color'],
+        ['media(imageSize: osc(sine)).write(o0)', 'media', 'imageSize'],
+    ) {
+        my ($body, $func, $name) = @$case;
+        my $program = $compile->($body);
+        my $spec_default;
+        for my $chain (@{ $program->{chains} }) {
+            for my $step (@{ $chain->{steps} }) {
+                if (($step->{effect_id} // '') =~ /\/\Q$func\E\z/) {
+                    $spec_default = $effects->{ $step->{effect_id} }{params}{$name}{default};
+                }
+            }
+        }
+        # A JSON boolean default normalizes to its number on both sides.
+        my $norm = sub { my $v = shift; return (ref $v && JSON::PP::is_bool($v)) ? 0 + $v : $v };
+        is_deeply($norm->($param_of->($program, $func, $name)), $norm->($spec_default), "typed fallback: $body");
+        is_deeply($diags->($program), [ $out_of_range->($name, $func) ], "typed fallback diagnostics: $body");
+    }
+
+    # Member parameters fall back to their declared default without S002;
+    # string parameters reject with S001.
+    my $palette_fallback = $compile->('noise().palette(index: osc(sine)).write(o0)');
+    is($param_of->($palette_fallback, 'palette', 'index'),
+        $effects->{'filter/palette'}{params}{index}{default}, 'member parameter takes its default');
+    is_deeply($diags->($palette_fallback), [], 'member parameter emits no diagnostic');
+    my $string_err = eval { $compile->('noise().text(text: osc(sine)).write(o0)'); 1 } ? undef : $@;
+    ok(defined $string_err && $string_err->code eq 'S001'
+        && "$string_err" =~ /String parameter 'text' requires a quoted string literal, got Call\n\z/,
+        'a string parameter rejects a non-oscillator osc() with S001');
+
+    # Diagnostics follow parameter definition order regardless of argument
+    # write order.
+    my $ordered_a = $compile->('noise(scaleX: osc(sine, 0, 1), octaves: osc(sine)).write(o0)');
+    my $ordered_b = $compile->('noise(octaves: osc(sine), scaleX: osc(sine, 0, 1)).write(o0)');
+    is_deeply($diags->($ordered_a), [ $out_of_range->('octaves', 'noise'), $out_of_range->('scaleX', 'noise') ],
+        'diagnostics order follows the parameter order (keyword last)');
+    is_deeply($diags->($ordered_b), [ $out_of_range->('octaves', 'noise'), $out_of_range->('scaleX', 'noise') ],
+        'diagnostics order follows the parameter order (keyword first)');
+
+    for my $case (['osc(sine, min: 0.2)', { min => 0.2 }], ['osc(min: 0.2)', { min => 0.2 }], ['osc()', {}]) {
+        my ($call, $fields) = @$case;
+        my $program = $compile->("noise(scaleX: $call).write(o0)");
+        my $value = $param_of->($program, 'noise', 'scaleX');
+        is($value->{oscType}, 0, "$call keeps the default kind");
+        is($value->{min}, $fields->{min} // 0, "$call min");
+        is_deeply($diags->($program), [], "$call diagnostics");
+    }
+
+    # A type that names no kind from 0 to 6 falls back to 0 with S002, labelled
+    # as the authority labels it.
+    for my $case (
+        ['oscType.nope', 'oscType.nope'], ['oscKind.nope', 'oscKind.nope'], ['foo.bar', 'foo.bar'],
+        ['oscKind.sine.x', 'oscKind.sine.x'], ['zzz', 'zzz'], ['linear', 'linear'],
+        ['9', '9'], ['2.5', '2.5'], ['-1', '-1'], ['true', 'true'], ['false', '[Boolean]'],
+        ['midiMode.polyPressure', 'midiMode.polyPressure'], ['1 + 9', '10'], ['[1, 2]', '[ArrayLiteral]'],
+        ['vec3(1, 2, 3)', 'vec3'], ['#ff0000', '1,0,0,1'], ['osc(type: sine)', '[Oscillator]'],
+        ['osc(sine)', undef],
+    ) {
+        my ($type, $label) = @$case;
+        my $program = $compile->("noise(scaleX: osc(type: $type)).write(o0)");
+        my $value = $param_of->($program, 'noise', 'scaleX');
+        is($value->{oscType}, 0, "unresolved type $type falls back to 0");
+        is_deeply($diags->($program), [ $unresolved->($label) ], "unresolved type $type diagnostic");
+    }
+
+    my $let_osc = $compile->("let o = osc(type: sine)\nnoise(scaleX: osc(type: o)).write(o0)");
+    is($param_of->($let_osc, 'noise', 'scaleX')->{oscType}, 0, 'an oscillator let type falls back to 0');
+    is_deeply($diags->($let_osc), [ $unresolved->('[Oscillator]') ], 'the oscillator let diagnostic');
+
+    my $positional_nope = $compile->('noise(scaleX: osc(oscKind.nope, 0, 1)).write(o0)');
+    is($param_of->($positional_nope, 'noise', 'scaleX')->{oscType}, 0, 'an unknown oscKind member falls back to 0');
+    is_deeply($diags->($positional_nope), [ $unresolved->('oscKind.nope') ], 'the unknown member diagnostic');
+
+    for my $case (['synth.noise.colorMode.rgb', 1], ['palette.fiveG', 2], ['tri', 1], ['sine', 0], ['0', 0]) {
+        my ($type, $kind) = @$case;
+        my $program = $compile->("noise(scaleX: osc(type: $type)).write(o0)");
+        is($param_of->($program, 'noise', 'scaleX')->{oscType}, $kind, "resolved type $type");
+        is_deeply($diags->($program), [], "resolved type $type diagnostics");
+    }
+
+    for my $body ('noise(scaleX: osc(type: "sine")).write(o0)',
+                  "let s = \"sine\"\nnoise(scaleX: osc(type: s)).write(o0)") {
+        my $err = eval { $compile->($body); 1 } ? undef : $@;
+        ok(defined $err && $err->code eq 'S001'
+            && "$err" =~ /String literal not allowed for osc\(\) type: 'sine'\n\z/,
+            "string literal type rejects with S001: $body");
+    }
+    my $unknown_kw = eval { $compile->('noise(scaleX: osc(oscKind.sine, foo: 1)).write(o0)'); 1 } ? undef : $@;
+    like("$unknown_kw", qr/osc\(\) unknown parameter 'foo'/, 'an unknown osc keyword still rejects');
 }
 
 done_testing();
