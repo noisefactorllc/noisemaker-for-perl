@@ -19,6 +19,14 @@ use Math::Fractal::Noisemaker::Renderer qw(render_dsl render_effect);
 # through and resolve let-bound ones (and -0) through the JSON clone (null /
 # 0). The direct params-hash API keeps its existing strict validation.
 
+# GAP-097. The pinned reference compiler (noisemaker, as recorded in the issue
+# 74 evidence: REF ridges=true / channel=Infinity / channel=null / index=Infinity
+# lines) evaluates a bool parameter from a Number argument with `value !== 0`,
+# passes a direct non-finite Number through member/palette validation, and
+# resolves a `let`-bound non-finite Number to its JSON-serialized form (null,
+# with -0 becoming 0). The port matched float/int handling this way and must
+# not throw DslError on these arguments either.
+
 my $effects = do {
     my $path = "$FindBin::Bin/../lib/Math/Fractal/Noisemaker/bundle/metadata.json";
     open my $fh, '<:raw', $path or die "cannot read bundle metadata $path: $!";
