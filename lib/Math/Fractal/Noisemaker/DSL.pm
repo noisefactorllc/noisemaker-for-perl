@@ -295,10 +295,8 @@ package Math::Fractal::Noisemaker::DSL::_Parser;
 *_throw    = \&Math::Fractal::Noisemaker::DSL::_throw;
 *_location = \&Math::Fractal::Noisemaker::DSL::_location;
 
-# GAP-060: upstream's parser evaluates arithmetic at parse time and requires
-# numeric operands (toNumber in shaders/src/lang/parser.js). A boolean literal
-# is not a number there (typeof true is 'boolean'), so the keyword does not
-# pass either, unlike the evaluated-value paths documented in the header.
+# Upstream's parser evaluates arithmetic at parse time and requires numeric
+# operands (toNumber in shaders/src/lang/parser.js).
 sub _to_number {
     my ($node, $loc) = @_;
     if (!ref $node && defined $node && !Math::Fractal::Noisemaker::DSL::_is_boolean_literal($node)
@@ -1456,11 +1454,10 @@ sub _param_order_index {
     return -1;
 }
 
-# JS Boolean(value): false for null/undefined, 0, "" and "0"; true for every
-# other primitive and for any object reference (JSON true/false included).
 sub _js_boolean {
     my ($value) = @_;
     return 0 if !defined $value;
+    return (0 + $value) ? 1 : 0 if ref $value eq 'JSON::PP::Boolean';
     return 1 if ref $value;
     return (length $value && $value ne '0' && $value == $value) ? 1 : 0;
 }
