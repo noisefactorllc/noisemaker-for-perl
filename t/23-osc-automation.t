@@ -385,7 +385,6 @@ sub dsl_error {
         ['solid(color: osc(sine)).write(o0)', 'solid', 'color'],
         ['noise().tint(color: osc(sine)).write(o0)', 'tint', 'color'],
         ['media(imageSize: osc(sine)).write(o0)', 'media', 'imageSize'],
-        # A JSON false default stays false (bug fix regression).
         ['mandelbrot(invert: osc(sine)).write(o0)', 'mandelbrot', 'invert'],
     ) {
         my ($body, $func, $name) = @$case;
