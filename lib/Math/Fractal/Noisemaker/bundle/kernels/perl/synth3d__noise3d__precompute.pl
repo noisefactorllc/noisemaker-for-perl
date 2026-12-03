@@ -25,24 +25,38 @@ my $run_pixel = sub {
     $g->{W_PERIOD} = $rt->f(4);
     $hash4__vec4_vec4 = sub {
         my ($p, $k) = @_;
-        $p = $rt->copy($p, 'float');
-        $k = $rt->copy($k, 'float');
-        my ($cpuLatticeOffset, $cpuSeedOffset, $ps, $q);
-        $cpuSeedOffset = $rt->construct(1, $rt->binary('*', $_u_seed, $rt->f(0.10000000000000001), 1, 'float'));
-        $cpuLatticeOffset = $rt->construct(4, $rt->binary('+', $k, $cpuSeedOffset, 4, 'float'));
-        $ps = $rt->construct(4, $rt->binary('+', $p, $cpuLatticeOffset, 4, 'float'));
-        $q = $rt->construct(4, $rt->binary('+', $rt->construct(4, $rt->construct(4, $rt->binary('*', $ps, $rt->f(1000), 4, 'float')), 'int'), $rt->i(65536), 4, 'int'), 'uint');
-        scalar do { @{$q} = @{($rt->binary('+', $rt->binary('*', $q, $rt->i(1664525), 4, 'uint'), $rt->i(1013904223), 4, 'uint'))}; $q };
-        $q = $rt->assign_swizzle($q, 'x', $rt->binary('+', $rt->swizzle($q, 'x'), $rt->binary('*', $rt->swizzle($q, 'y'), $rt->swizzle($q, 'z'), 1, 'uint'), 1, 'uint'));
-        $q = $rt->assign_swizzle($q, 'y', $rt->binary('+', $rt->swizzle($q, 'y'), $rt->binary('*', $rt->swizzle($q, 'z'), $rt->swizzle($q, 'w'), 1, 'uint'), 1, 'uint'));
-        $q = $rt->assign_swizzle($q, 'z', $rt->binary('+', $rt->swizzle($q, 'z'), $rt->binary('*', $rt->swizzle($q, 'w'), $rt->swizzle($q, 'x'), 1, 'uint'), 1, 'uint'));
-        $q = $rt->assign_swizzle($q, 'w', $rt->binary('+', $rt->swizzle($q, 'w'), $rt->binary('*', $rt->swizzle($q, 'x'), $rt->swizzle($q, 'y'), 1, 'uint'), 1, 'uint'));
-        scalar do { @{$q} = @{($rt->binary('^', $q, $rt->binary('>>', $q, $rt->i(16), 4, 'uint'), 4, 'uint'))}; $q };
-        $q = $rt->assign_swizzle($q, 'x', $rt->binary('+', $rt->swizzle($q, 'x'), $rt->binary('*', $rt->swizzle($q, 'y'), $rt->swizzle($q, 'z'), 1, 'uint'), 1, 'uint'));
-        $q = $rt->assign_swizzle($q, 'y', $rt->binary('+', $rt->swizzle($q, 'y'), $rt->binary('*', $rt->swizzle($q, 'z'), $rt->swizzle($q, 'w'), 1, 'uint'), 1, 'uint'));
-        $q = $rt->assign_swizzle($q, 'z', $rt->binary('+', $rt->swizzle($q, 'z'), $rt->binary('*', $rt->swizzle($q, 'w'), $rt->swizzle($q, 'x'), 1, 'uint'), 1, 'uint'));
-        $q = $rt->assign_swizzle($q, 'w', $rt->binary('+', $rt->swizzle($q, 'w'), $rt->binary('*', $rt->swizzle($q, 'x'), $rt->swizzle($q, 'y'), 1, 'uint'), 1, 'uint'));
-        return $rt->binary('/', $rt->construct(1, $rt->binary('^', $rt->binary('^', $rt->binary('^', $rt->swizzle($q, 'x'), $rt->swizzle($q, 'y'), 1, 'uint'), $rt->swizzle($q, 'z'), 1, 'uint'), $rt->swizzle($q, 'w'), 1, 'uint')), $rt->f(4294967295), 1, 'float');
+        my $cpuSeedOffset = $rt->construct(1, $rt->binary('*', $_u_seed, $rt->f(0.10000000000000001), 1, 'float'));
+        my ($q0, $q1, $q2, $q3) = map {
+            my $lattice = Math::Fractal::Noisemaker::Runtime::f32(Math::Fractal::Noisemaker::Runtime::f32($k->[$_]) + $cpuSeedOffset);
+            my $point = Math::Fractal::Noisemaker::Runtime::f32(Math::Fractal::Noisemaker::Runtime::f32($p->[$_]) + $lattice);
+            $rt->construct(1, $rt->binary('+', $rt->construct(1, Math::Fractal::Noisemaker::Runtime::f32($point * $rt->f(1000)), 'int'), $rt->i(65536), 1, 'int'), 'uint');
+        } 0 .. 3;
+        if (Math::Fractal::Noisemaker::UintMath::IV64()) {
+            # The words are uint32 values in 64-bit IVs. There, UintMath's umul, uadd,
+            # ushr and uxor compute exactly these integer expressions.
+            ($q0, $q1, $q2, $q3) = map { (((((($_ & 0xFFFF) * 1664525) + ((((($_ >> 16) & 0xFFFF) * 1664525) & 0xFFFF) << 16)) & 0xFFFFFFFF) + 1013904223) & 0xFFFFFFFF) } $q0, $q1, $q2, $q3;
+            $q0 = (($q0 + (((($q1 & 0xFFFF) * $q2) + ((((($q1 >> 16) & 0xFFFF) * $q2) & 0xFFFF) << 16)) & 0xFFFFFFFF)) & 0xFFFFFFFF);
+            $q1 = (($q1 + (((($q2 & 0xFFFF) * $q3) + ((((($q2 >> 16) & 0xFFFF) * $q3) & 0xFFFF) << 16)) & 0xFFFFFFFF)) & 0xFFFFFFFF);
+            $q2 = (($q2 + (((($q3 & 0xFFFF) * $q0) + ((((($q3 >> 16) & 0xFFFF) * $q0) & 0xFFFF) << 16)) & 0xFFFFFFFF)) & 0xFFFFFFFF);
+            $q3 = (($q3 + (((($q0 & 0xFFFF) * $q1) + ((((($q0 >> 16) & 0xFFFF) * $q1) & 0xFFFF) << 16)) & 0xFFFFFFFF)) & 0xFFFFFFFF);
+            ($q0, $q1, $q2, $q3) = map { ($_ ^ (($_ >> 16) & 0xFFFFFFFF)) } $q0, $q1, $q2, $q3;
+            $q0 = (($q0 + (((($q1 & 0xFFFF) * $q2) + ((((($q1 >> 16) & 0xFFFF) * $q2) & 0xFFFF) << 16)) & 0xFFFFFFFF)) & 0xFFFFFFFF);
+            $q1 = (($q1 + (((($q2 & 0xFFFF) * $q3) + ((((($q2 >> 16) & 0xFFFF) * $q3) & 0xFFFF) << 16)) & 0xFFFFFFFF)) & 0xFFFFFFFF);
+            $q2 = (($q2 + (((($q3 & 0xFFFF) * $q0) + ((((($q3 >> 16) & 0xFFFF) * $q0) & 0xFFFF) << 16)) & 0xFFFFFFFF)) & 0xFFFFFFFF);
+            $q3 = (($q3 + (((($q0 & 0xFFFF) * $q1) + ((((($q0 >> 16) & 0xFFFF) * $q1) & 0xFFFF) << 16)) & 0xFFFFFFFF)) & 0xFFFFFFFF);
+            return $rt->binary('/', $rt->construct(1, ((($q0 ^ $q1) ^ $q2) ^ $q3)), $rt->f(4294967295), 1, 'float');
+        }
+        ($q0, $q1, $q2, $q3) = map { Math::Fractal::Noisemaker::UintMath::uadd(Math::Fractal::Noisemaker::UintMath::umul($_, 1664525), 1013904223) } $q0, $q1, $q2, $q3;
+        $q0 = Math::Fractal::Noisemaker::UintMath::uadd($q0, Math::Fractal::Noisemaker::UintMath::umul($q1, $q2));
+        $q1 = Math::Fractal::Noisemaker::UintMath::uadd($q1, Math::Fractal::Noisemaker::UintMath::umul($q2, $q3));
+        $q2 = Math::Fractal::Noisemaker::UintMath::uadd($q2, Math::Fractal::Noisemaker::UintMath::umul($q3, $q0));
+        $q3 = Math::Fractal::Noisemaker::UintMath::uadd($q3, Math::Fractal::Noisemaker::UintMath::umul($q0, $q1));
+        ($q0, $q1, $q2, $q3) = map { Math::Fractal::Noisemaker::UintMath::uxor($_, Math::Fractal::Noisemaker::UintMath::ushr($_, 16)) } $q0, $q1, $q2, $q3;
+        $q0 = Math::Fractal::Noisemaker::UintMath::uadd($q0, Math::Fractal::Noisemaker::UintMath::umul($q1, $q2));
+        $q1 = Math::Fractal::Noisemaker::UintMath::uadd($q1, Math::Fractal::Noisemaker::UintMath::umul($q2, $q3));
+        $q2 = Math::Fractal::Noisemaker::UintMath::uadd($q2, Math::Fractal::Noisemaker::UintMath::umul($q3, $q0));
+        $q3 = Math::Fractal::Noisemaker::UintMath::uadd($q3, Math::Fractal::Noisemaker::UintMath::umul($q0, $q1));
+        return $rt->binary('/', $rt->construct(1, Math::Fractal::Noisemaker::UintMath::uxor(Math::Fractal::Noisemaker::UintMath::uxor(Math::Fractal::Noisemaker::UintMath::uxor($q0, $q1), $q2), $q3)), $rt->f(4294967295), 1, 'float');
     };
     $grad4__vec4_vec4 = sub {
         my ($p, $k) = @_;

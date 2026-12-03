@@ -40,6 +40,10 @@ use constant _MASK32 => 0xFFFFFFFF;
 # friends), where every out-of-IV-range intermediate must be reduced.
 my $IV64 = ($Config::Config{ivsize} >= 8) ? 1 : 0;
 
+# The same test as a compile-time constant, so a kernel can select its
+# 64-bit integer form when it compiles.
+use constant IV64 => ($Config::Config{ivsize} >= 8) ? 1 : 0;
+
 my $INF = 9**9**9;
 my $NAN = $INF - $INF;
 
@@ -87,8 +91,14 @@ sub _int_operand {
     return int($x);                             # truncates toward zero
 }
 
-# JS `value >>> 0` — unsigned 32-bit with wraparound.
-sub u32 { _int_operand($_[0]) & _MASK32 }
+# JS `value >>> 0` — unsigned 32-bit with wraparound. On 64-bit-IV builds, a
+# value strictly inside +-2^53 is the case where _int_operand returns int($x);
+# NaN and +-Inf fail the range test and take the general path.
+sub u32 {
+    return int($_[0]) & _MASK32
+        if $IV64 && $_[0] < 9007199254740992.0 && $_[0] > -9007199254740992.0;
+    return _int_operand($_[0]) & _MASK32;
+}
 
 # JS `Math.imul(a, b) >>> 0` — 32-bit wrapping multiply, unsigned result.
 # 16-bit split keeps every intermediate below 2^48 (IV-safe on 64-bit builds;
@@ -187,6 +197,18 @@ sub hash_uint32 {
 # GLSL name, so the build routes the two by body.
 sub hash_uint_lcg {
     my ($x) = @_;
+    if ($IV64) {
+        # u32 makes the input a uint32 value in a 64-bit IV. There, the umul,
+        # uadd, ushr and uxor steps below compute exactly these expressions.
+        my $a = u32($x);
+        my $product = ((($a & 0xFFFF) * 747796405) + ((((($a >> 16) & 0xFFFF) * 747796405) & 0xFFFF) << 16))
+            & _MASK32;
+        my $state = ($product + 2891336453) & _MASK32;
+        my $mixed = (($state >> ((($state >> 28) + 4) & 0x1F)) & _MASK32) ^ $state;
+        my $word = ((($mixed & 0xFFFF) * 277803737) + ((((($mixed >> 16) & 0xFFFF) * 277803737) & 0xFFFF) << 16))
+            & _MASK32;
+        return (($word >> 22) & _MASK32) ^ $word;
+    }
     my $state = uadd(umul(u32($x), 747796405), 2891336453);
     my $word  = umul(uxor(ushr($state, ushr($state, 28) + 4), $state), 277803737);
     return uxor(ushr($word, 22), $word);

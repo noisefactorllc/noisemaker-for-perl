@@ -204,7 +204,23 @@ sub i { int($_[1]) }    # int literal
 # scalar arg splats. Otherwise components are flattened in order and
 # truncated to exactly `width`. base int/uint builds an IVec (values kept
 # exact, not float32-rounded).
+# Truncate-and-wrap an int component via u32 (Perl int() saturates past
+# IV_MAX where GLSL/JS wrap mod 2^32); _s32 restores the sign.
+sub _wrap_int { _s32(Math::Fractal::Noisemaker::UintMath::u32($_[0])) }
+
 sub construct {
+    # A scalar built from one plain scalar is the most frequent construct in
+    # the per-pixel path. These cases return what the general path below
+    # returns for the same arguments.
+    if ($_[1] == 1 && @_ <= 4 && defined $_[2] && !ref $_[2]) {
+        if (@_ == 3) {
+            return f32($_[2]) if $_[2] ne 'int' && $_[2] ne 'uint';
+        }
+        elsif (defined $_[3] && !ref $_[3]) {
+            return _wrap_int($_[2]) if $_[3] eq 'int';
+            return Math::Fractal::Noisemaker::UintMath::u32($_[2]) if $_[3] eq 'uint';
+        }
+    }
     my ($self, $width, @rest) = @_;
     # The codegen appends the base tag ('int'/'uint') as a literal trailing
     # string argument only for integer constructs; floats pass no tag.
@@ -214,11 +230,9 @@ sub construct {
     }
     my @supplied = grep { defined } @rest;
     if ($base eq 'int' || $base eq 'uint') {
-        # Truncate-and-wrap via u32 (Perl int() saturates past IV_MAX where
-        # GLSL/JS wrap mod 2^32); _s32 restores the sign for int.
         my $wrap = $base eq 'uint'
             ? \&Math::Fractal::Noisemaker::UintMath::u32
-            : sub { _s32(Math::Fractal::Noisemaker::UintMath::u32($_[0])) };
+            : \&_wrap_int;
         if (@supplied == 1 && !_is_vec($supplied[0]) && $width > 1) {
             my $iv = $wrap->($supplied[0]);
             return bless [($iv) x $width], 'Math::Fractal::Noisemaker::Runtime::IVec';
@@ -308,6 +322,12 @@ sub _swizzle_idx {
 
 sub swizzle {
     my ($self, $vec, $sw) = @_;
+    # One component: the same read as the general path below.
+    my $i = $SWIZZLE{$sw};
+    if (defined $i) {
+        return int($vec->[$i]) if ref $vec eq 'Math::Fractal::Noisemaker::Runtime::IVec';
+        return f32($vec->[$i]);
+    }
     my $idx = _swizzle_idx($sw);
     if (_is_ivec($vec)) {
         return int($vec->[ $idx->[0] ]) if @$idx == 1;
@@ -370,15 +390,14 @@ my %BIN_FN = (
     '%' => sub { $_[1] == 0 ? $NAN : POSIX::fmod($_[0], $_[1]) },
 );
 
+my %LOGICAL_OP = map { $_ => 1 } ('==', '!=', '<', '>', '<=', '>=', '&&', '||');
+my %BITWISE_OP = map { $_ => 1 } ('&', '|', '^', '<<', '>>');
+
 sub binary {
     my ($self, $op, $a, $b, $width, $base) = @_;
+    return _logical($op, $a, $b) if $LOGICAL_OP{$op};
     $base = 'float' unless defined $base;
-    if ($op eq '==' || $op eq '!=' || $op eq '<' || $op eq '>' || $op eq '<=' || $op eq '>='
-        || $op eq '&&' || $op eq '||') {
-        return _logical($op, $a, $b);
-    }
-    if ($base eq 'int' || $base eq 'uint'
-        || $op eq '&' || $op eq '|' || $op eq '^' || $op eq '<<' || $op eq '>>') {
+    if ($base eq 'int' || $base eq 'uint' || $BITWISE_OP{$op}) {
         my $ib = $base eq 'uint' ? 'uint' : 'int';
         # JS-native uint lowering for the Transpiler::Codegen
         # %UNTRUNCATED_INT_DIVISION effects: their kernels run the oracle's
@@ -391,6 +410,26 @@ sub binary {
     # Float path: compute raw f64 and DEFER the f32 rounding to the
     # consumption boundaries (see module header). The op closures live in a
     # package table — the per-pixel hot path must not allocate a sub per call.
+    # +, - and * evaluate the table's expressions inline, in _bc2's operand
+    # order and shapes, to save a sub call per component.
+    if ($op eq '+' || $op eq '-' || $op eq '*') {
+        if (!ref $a && !ref $b) {
+            return $op eq '+' ? $a + $b : $op eq '-' ? $a - $b : $a * $b;
+        }
+        my ($av, $bv) = (_is_vec($a), _is_vec($b));
+        if ($av && $bv) {
+            return $op eq '+' ? [map { $a->[$_] + $b->[$_] } 0 .. $#$a]
+                 : $op eq '-' ? [map { $a->[$_] - $b->[$_] } 0 .. $#$a]
+                 :              [map { $a->[$_] * $b->[$_] } 0 .. $#$a];
+        }
+        if ($av) {
+            return $op eq '+' ? [map { $_ + $b } @$a] : $op eq '-' ? [map { $_ - $b } @$a] : [map { $_ * $b } @$a];
+        }
+        if ($bv) {
+            return $op eq '+' ? [map { $a + $_ } @$b] : $op eq '-' ? [map { $a - $_ } @$b] : [map { $a * $_ } @$b];
+        }
+        return $op eq '+' ? $a + $b : $op eq '-' ? $a - $b : $a * $b;
+    }
     my $fn = $BIN_FN{$op} or die "unsupported binary op '$op'\n";
     return _bc2($fn, $a, $b);
 }
@@ -429,6 +468,17 @@ sub _int_scalar {
         if ($IV64_RUNTIME) {
             $a &= _U32;
             $b &= _U32;
+            # The operands are now uint32 values in 64-bit IVs, where the
+            # UintMath helpers below compute exactly these expressions.
+            return ($a + $b) & _U32 if $op eq '+';
+            return ($a - $b) & _U32 if $op eq '-';
+            return ((($a & 0xFFFF) * $b) + ((((($a >> 16) & 0xFFFF) * $b) & 0xFFFF) << 16)) & _U32
+                if $op eq '*';
+            return $a & $b if $op eq '&';
+            return $a | $b if $op eq '|';
+            return $a ^ $b if $op eq '^';
+            return ($a << ($b & 0x1F)) & _U32 if $op eq '<<';
+            return ($a >> ($b & 0x1F)) & _U32 if $op eq '>>';
         }
         else {
             # A 32-bit-IV perl cannot apply the bitmask to a value at or
@@ -637,6 +687,11 @@ sub component_wise {
     # Snap vector args to f32 first (JS applies these to stored Float32Array
     # values), then compute in float64 and round the result to f32.
     my $fn = $COMPONENT{$name} or die "unsupported builtin '$name'\n";
+    if (!grep { ref } @args) {
+        # Plain scalars: no snapping, and _bcn would call $fn once on them.
+        my $r = $fn->(@args);
+        return _is_vec($r) ? [map { f32($_) } @$r] : f32($r);
+    }
     my @snapped = map { _is_vec($_) ? _snap32($_) : $_ } @args;
     my $r = _bcn($fn, @snapped);
     return _is_vec($r) ? [map { f32($_) } @$r] : f32($r);

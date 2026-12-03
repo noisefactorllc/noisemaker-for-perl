@@ -413,3 +413,5 @@ t/39-pass-viewport.t
 t/40-dsl-nonfinite-params.t
 t/41-dsl-nonfinite-palette3d.t
 t/42-dsl-let-cycles.t
+t/43-noise4d-scalar-hash.t
+t/44-runtime-fast-paths.t
