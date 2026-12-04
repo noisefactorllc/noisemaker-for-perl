@@ -132,9 +132,6 @@ sub _oracle_compatibility {
         die "$key hash-to-unit conversion changed\n" unless $count == 1;
     }
     elsif ($key eq 'filter/rotate:rot') {
-        # The pinned CPU oracle lowers filter/rotate's `rotate2D(...) * uv` to
-        # its metalRotateMat2Vec2 runtime call (noisemaker-for-cpu 844c436),
-        # which writes the FMA-schedule product back into uv in place.
         my $site = ($perl =~ s{scalar do \{ \@\{\$uv\} = map \{ \$rt->f32\(\$_\) \} \@\{\(\$rt->matrix_mult\(\$rotate2D__float->\((.*?)\), \$uv, 2\)\)\}; \$uv \};}{\$rt->metal_rotate_mat2_vec2(\$rotate2D__float->($1), \$uv);});
         die "filter/rotate matrix-multiply site changed\n" unless $site == 1;
     }

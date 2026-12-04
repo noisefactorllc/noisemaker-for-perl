@@ -165,18 +165,11 @@ sub _canonical_compatibility {
     }
     if (defined $canonical_key
         && ($canonical_key eq 'filter/chrome:chBlurH' || $canonical_key eq 'filter/chrome:chBlurV')) {
-        # noisemaker-for-cpu 1da3519: Metal lowers `smoothness / 100.0` to
-        # float32 reciprocal multiplication `float(smoothness) * float(1.0 /
-        # 100.0)`. At smoothness=40 this produces radius=6.9999995 (6 taps
-        # instead of 7), so the parity oracle's blur radius follows it.
         my $radius = ($source =~ s{\Qmix(1.0, 16.0, smoothness / 100.0)\E}
             {mix(1.0, 16.0, float(float(smoothness) * float(1.0 / 100.0)))}g);
         die "$canonical_key chrome blur-radius pattern changed\n" unless $radius == 1;
     }
     elsif (defined $canonical_key && $canonical_key eq 'filter/rotate:rot') {
-        # noisemaker-for-cpu 1da3519/844c436: Metal folds the constant factor
-        # `TAU * float(1.0 / 360.0)` before multiplying `-angle`, and
-        # rotate2D's sin/cos move to the quarter-turn Metal trig runtime.
         my $angle = ($source =~ s{\Qrotate2D(-angle * TAU / 360.0)\E}
             {rotate2D(float(-angle * float(TAU * float(1.0 / 360.0))))}g);
         my $c = ($source =~ s{\Qfloat c = cos(angle);\E}{float c = metalCos(angle);}g);
@@ -185,10 +178,6 @@ sub _canonical_compatibility {
             unless $angle == 1 && $c == 1 && $s == 1;
     }
     elsif (defined $canonical_key && $canonical_key eq 'synth/noise:noise') {
-        # noisemaker-for-cpu 1da3519: match Apple Metal float32 lowering in
-        # simplex noise: round `uv - i` and `p * TAU` to float32, and hoist
-        # the octave base x coordinate across the inlined RGB simplex calls
-        # while keeping a single simplex body.
         my ($simplex_body) = $source =~
             /(float simplexValue\(vec2 st, vec2 freq, float s, float blend\) \{.*?\n\})/s;
         die "synth/noise simplex pattern changed\n" unless defined $simplex_body;
