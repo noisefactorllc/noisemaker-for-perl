@@ -1138,6 +1138,10 @@ my %ROUTED = (
     hashUint  => sub { my ($g, $c, $a) = @_; ("\$rt->hash_uint($c->[0])",               $TYPE{uint}) },
     hash_uint => sub { my ($g, $c, $a) = @_; ("\$rt->hash_uint($c->[0])",               $TYPE{uint}) },
     hash_uint_lcg => sub { my ($g, $c, $a) = @_; ("\$rt->hash_uint_lcg($c->[0])",       $TYPE{uint}) },
+    # noisemaker-for-cpu 844c436: filter/rotate's rotate2D evaluates its
+    # sin/cos with the quarter-turn Metal trig runtime.
+    metalSin => sub { my ($g, $c, $a) = @_; ("\$rt->metal_sin($c->[0])", $FLOAT) },
+    metalCos => sub { my ($g, $c, $a) = @_; ("\$rt->metal_cos($c->[0])", $FLOAT) },
     floatBitsToUint => sub { my ($g, $c, $a) = @_; ("\$rt->float_bits_to_uint($c->[0])", $TYPE{uint}) },
     uintBitsToFloat => sub { my ($g, $c, $a) = @_; ("\$rt->uint_bits_to_float($c->[0])", $FLOAT) },
     packHalf2x16    => sub { my ($g, $c, $a) = @_; ("\$rt->pack_half_2x16($c->[0])",     $TYPE{uint}) },

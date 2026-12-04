@@ -7,7 +7,7 @@ my $run_pixel = sub {
     my $rt = $ctx->rt;
     my $U = $ctx->uniforms;
     my $g = {};
-    my ($pcg__uvec3, $prng__vec3, $random__vec2, $map__float_float_float_float_float, $periodicFunction__float, $positiveModulo__int_int, $constantFromLatticeWithOffset__vec2_vec2_float_float_ivec2, $constantFromLattice__vec2_vec2_float_float, $constant__vec2_vec2_float_float, $cubic__float, $quadratic3__float_float_float_float, $latticeValue__vec2_vec2_float_float, $cubic3x3ValueNoise__vec2_vec2_float_float, $blendBicubic__float_float_float_float_float, $catmullRom3__float_float_float_float, $catmullRom4__float_float_float_float_float, $blendLinearOrCosine__float_float_float_int, $constantOffset__vec2_vec2_float_float_ivec2, $bicubicValue__vec2_vec2_float_float, $catmullRom3x3ValueNoise__vec2_vec2_float_float, $catmullRom4x4ValueNoise__vec2_vec2_float_float, $mod289__vec3, $mod289__vec2, $permute__vec3, $simplexValue__vec2_vec2_float_float, $sineNoise__vec2_vec2_float_float, $value__vec2_vec2_float_float, $circles__vec2_float, $rings__vec2_float, $diamonds__vec2_float, $shape__vec2_int_float, $offset__vec2_vec2, $generate_octave__vec2_vec2_float_float_float, $multires__vec2_vec2_int_float_float, $main__void);
+    my ($pcg__uvec3, $prng__vec3, $random__vec2, $map__float_float_float_float_float, $periodicFunction__float, $positiveModulo__int_int, $constantFromLatticeWithOffset__vec2_vec2_float_float_ivec2, $constantFromLattice__vec2_vec2_float_float, $constant__vec2_vec2_float_float, $cubic__float, $quadratic3__float_float_float_float, $latticeValue__vec2_vec2_float_float, $cubic3x3ValueNoise__vec2_vec2_float_float, $blendBicubic__float_float_float_float_float, $catmullRom3__float_float_float_float, $catmullRom4__float_float_float_float_float, $blendLinearOrCosine__float_float_float_int, $constantOffset__vec2_vec2_float_float_ivec2, $bicubicValue__vec2_vec2_float_float, $catmullRom3x3ValueNoise__vec2_vec2_float_float, $catmullRom4x4ValueNoise__vec2_vec2_float_float, $mod289__vec3, $mod289__vec2, $permute__vec3, $simplexValueWithUvX__vec2_vec2_float_float, $simplexValue__vec2_vec2_float_float, $sineNoise__vec2_vec2_float_float, $value__vec2_vec2_float_float, $circles__vec2_float, $rings__vec2_float, $diamonds__vec2_float, $shape__vec2_int_float, $offset__vec2_vec2, $generate_octave__vec2_vec2_float_float_float, $multires__vec2_vec2_int_float_float, $main__void);
     my $_retc;
     my $_u_LOOP_OFFSET = exists $U->{'LOOP_OFFSET'} ? $U->{'LOOP_OFFSET'} : 0;
     my $_u_NOISE_TYPE = exists $U->{'NOISE_TYPE'} ? $U->{'NOISE_TYPE'} : 0;
@@ -56,7 +56,7 @@ my $run_pixel = sub {
     };
     $periodicFunction__float = sub {
         my ($p) = @_;
-        return $map__float_float_float_float_float->($rt->component_wise('cos', $rt->binary('*', $p, $rt->f(6.2831853071800001), 1, 'float')), $rt->unary('-', $rt->f(1)), $rt->f(1), $rt->f(0), $rt->f(1));
+        return $map__float_float_float_float_float->($rt->component_wise('cos', $rt->construct(1, $rt->binary('*', $p, $rt->f(6.2831853071800001), 1, 'float'))), $rt->unary('-', $rt->f(1)), $rt->f(1), $rt->f(0), $rt->f(1));
     };
     $positiveModulo__int_int = sub {
         my ($value, $modulus) = @_;
@@ -284,16 +284,15 @@ my $run_pixel = sub {
         $x = $rt->copy($x, 'float');
         return $mod289__vec3->($rt->construct(3, $rt->binary('*', $rt->binary('+', $rt->binary('*', $x, $rt->f(34), 3, 'float'), $rt->f(1), 3, 'float'), $x, 3, 'float')));
     };
-    $simplexValue__vec2_vec2_float_float = sub {
-        my ($st, $freq, $s, $blend) = @_;
+    $simplexValueWithUvX__vec2_vec2_float_float = sub {
+        my ($st, $freq, $uvX, $blend) = @_;
         $st = $rt->copy($st, 'float');
         $freq = $rt->copy($freq, 'float');
         my ($C, $_g, $a0, $h, $i, $i1, $m, $ox, $p, $uv, $v, $x, $x0, $x12);
         $C = $rt->construct(4, $rt->f(0.211324865405187), $rt->f(0.36602540378443899), $rt->unary('-', $rt->f(0.57735026918962595)), $rt->f(0.024390243902439001));
-        $uv = $rt->construct(2, $rt->binary('*', $st, $freq, 2, 'float'));
-        $uv = $rt->assign_swizzle($uv, 'x', $rt->binary('+', $rt->swizzle($uv, 'x'), $s, 1, 'float'));
+        $uv = $rt->construct(2, $uvX, $rt->construct(1, $rt->binary('*', $rt->swizzle($st, 'y'), $rt->swizzle($freq, 'y'), 1, 'float')));
         $i = $rt->component_wise('floor', $rt->binary('+', $uv, $rt->dot($uv, $rt->swizzle($C, 'yy')), 2, 'float'));
-        $x0 = $rt->construct(2, $rt->binary('+', $rt->binary('-', $uv, $i, 2, 'float'), $rt->dot($i, $rt->swizzle($C, 'xx')), 2, 'float'));
+        $x0 = $rt->construct(2, $rt->binary('+', $rt->construct_raw(2, $rt->construct(1, $rt->binary('-', $rt->swizzle($uv, 'x'), $rt->swizzle($i, 'x'), 1, 'float')), $rt->construct(1, $rt->binary('-', $rt->swizzle($uv, 'y'), $rt->swizzle($i, 'y'), 1, 'float'))), $rt->dot($i, $rt->swizzle($C, 'xx')), 2, 'float'));
         $i1 = $rt->construct(2, (($rt->binary('>', $rt->swizzle($x0, 'x'), $rt->swizzle($x0, 'y'))) ? ($rt->construct(2, $rt->f(1), $rt->f(0))) : ($rt->construct(2, $rt->f(0), $rt->f(1)))));
         $x12 = $rt->construct(4, $rt->binary('+', $rt->swizzle($x0, 'xyxy'), $rt->swizzle($C, 'xxzz'), 4, 'float'));
         $x12 = $rt->assign_swizzle($x12, 'xy', $rt->binary('-', $rt->swizzle($x12, 'xy'), $i1, 2, 'float'));
@@ -312,6 +311,12 @@ my $run_pixel = sub {
         $_g = $rt->assign_swizzle($_g, 'yz', $rt->binary('+', $rt->binary('*', $rt->swizzle($a0, 'yz'), $rt->swizzle($x12, 'xz'), 2, 'float'), $rt->binary('*', $rt->swizzle($h, 'yz'), $rt->swizzle($x12, 'yw'), 2, 'float'), 2, 'float'));
         $v = $rt->binary('*', $rt->f(130), $rt->dot($m, $_g), 1, 'float');
         return $periodicFunction__float->($rt->binary('-', $map__float_float_float_float_float->($v, $rt->unary('-', $rt->f(1)), $rt->f(1), $rt->f(0), $rt->f(1)), $blend, 1, 'float'));
+    };
+    $simplexValue__vec2_vec2_float_float = sub {
+        my ($st, $freq, $s, $blend) = @_;
+        $st = $rt->copy($st, 'float');
+        $freq = $rt->copy($freq, 'float');
+        return $simplexValueWithUvX__vec2_vec2_float_float->($st, $freq, $rt->construct(1, $rt->binary('+', $rt->construct(1, $rt->binary('*', $rt->swizzle($st, 'x'), $rt->swizzle($freq, 'x'), 1, 'float')), $s, 1, 'float')), $blend);
     };
     $sineNoise__vec2_vec2_float_float = sub {
         my ($st, $freq, $s, $blend) = @_;
@@ -490,8 +495,16 @@ my $run_pixel = sub {
         my ($st, $freq, $s, $blend, $layer) = @_;
         $st = $rt->copy($st, 'float');
         $freq = $rt->copy($freq, 'float');
-        my ($color);
+        my ($baseX, $color);
         $color = $rt->construct(3, $rt->f(0));
+        $baseX = $rt->f(0.0);
+        if ($rt->binary('==', $_u_NOISE_TYPE, $rt->i(10))) {
+            $baseX = $rt->construct(1, $rt->binary('+', $rt->construct(1, $rt->binary('*', $rt->swizzle($st, 'x'), $rt->swizzle($freq, 'x'), 1, 'float')), $s, 1, 'float'));
+            $color = $rt->assign_swizzle($color, 'r', $simplexValueWithUvX__vec2_vec2_float_float->($st, $freq, $baseX, $blend));
+            $color = $rt->assign_swizzle($color, 'g', $simplexValueWithUvX__vec2_vec2_float_float->($st, $freq, $rt->construct(1, $rt->binary('+', $baseX, $rt->f(10), 1, 'float')), $blend));
+            $color = $rt->assign_swizzle($color, 'b', $simplexValueWithUvX__vec2_vec2_float_float->($st, $freq, $rt->construct(1, $rt->binary('+', $baseX, $rt->f(20), 1, 'float')), $blend));
+            return $color;
+        }
         $color = $rt->assign_swizzle($color, 'r', $value__vec2_vec2_float_float->($st, $freq, $s, $blend));
         $color = $rt->assign_swizzle($color, 'g', $value__vec2_vec2_float_float->($st, $freq, $rt->binary('+', $s, $rt->f(10), 1, 'float'), $blend));
         $color = $rt->assign_swizzle($color, 'b', $value__vec2_vec2_float_float->($st, $freq, $rt->binary('+', $s, $rt->f(20), 1, 'float'), $blend));

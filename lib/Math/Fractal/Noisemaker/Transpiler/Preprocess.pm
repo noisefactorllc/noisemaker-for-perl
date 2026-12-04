@@ -163,6 +163,83 @@ sub _canonical_compatibility {
 }}gx);
         die "3D simulation canonical hash3 pattern changed\n" unless $hash == 1;
     }
+    if (defined $canonical_key
+        && ($canonical_key eq 'filter/chrome:chBlurH' || $canonical_key eq 'filter/chrome:chBlurV')) {
+        # noisemaker-for-cpu 1da3519: Metal lowers `smoothness / 100.0` to
+        # float32 reciprocal multiplication `float(smoothness) * float(1.0 /
+        # 100.0)`. At smoothness=40 this produces radius=6.9999995 (6 taps
+        # instead of 7), so the parity oracle's blur radius follows it.
+        my $radius = ($source =~ s{\Qmix(1.0, 16.0, smoothness / 100.0)\E}
+            {mix(1.0, 16.0, float(float(smoothness) * float(1.0 / 100.0)))}g);
+        die "$canonical_key chrome blur-radius pattern changed\n" unless $radius == 1;
+    }
+    elsif (defined $canonical_key && $canonical_key eq 'filter/rotate:rot') {
+        # noisemaker-for-cpu 1da3519/844c436: Metal folds the constant factor
+        # `TAU * float(1.0 / 360.0)` before multiplying `-angle`, and
+        # rotate2D's sin/cos move to the quarter-turn Metal trig runtime.
+        my $angle = ($source =~ s{\Qrotate2D(-angle * TAU / 360.0)\E}
+            {rotate2D(float(-angle * float(TAU * float(1.0 / 360.0))))}g);
+        my $c = ($source =~ s{\Qfloat c = cos(angle);\E}{float c = metalCos(angle);}g);
+        my $s = ($source =~ s{\Qfloat s = sin(angle);\E}{float s = metalSin(angle);}g);
+        die "filter/rotate rotate2D pattern changed\n"
+            unless $angle == 1 && $c == 1 && $s == 1;
+    }
+    elsif (defined $canonical_key && $canonical_key eq 'synth/noise:noise') {
+        # noisemaker-for-cpu 1da3519: match Apple Metal float32 lowering in
+        # simplex noise: round `uv - i` and `p * TAU` to float32, and hoist
+        # the octave base x coordinate across the inlined RGB simplex calls
+        # while keeping a single simplex body.
+        my ($simplex_body) = $source =~
+            /(float simplexValue\(vec2 st, vec2 freq, float s, float blend\) \{.*?\n\})/s;
+        die "synth/noise simplex pattern changed\n" unless defined $simplex_body;
+        my $simplex_uv = "    vec2 uv = st * freq;\n    uv.x += s;";
+        die "synth/noise simplex uv pattern changed\n"
+            unless index($simplex_body, $simplex_uv) >= 0
+                && index($simplex_body, 'vec2 x0 = uv - i + dot(i, C.xx);') >= 0;
+        my $with_uv_x = $simplex_body;
+        $with_uv_x =~ s/float simplexValue\(vec2 st, vec2 freq, float s, float blend\) \{/
+            float simplexValueWithUvX(vec2 st, vec2 freq, float uvX, float blend) {/;
+        $with_uv_x =~ s/\Q$simplex_uv\E/    vec2 uv = vec2(uvX, float(st.y * freq.y));/;
+        $with_uv_x =~ s/\Qvec2 x0 = uv - i + dot(i, C.xx);\E/
+            vec2 x0 = vec2(float(uv.x - i.x), float(uv.y - i.y)) + dot(i, C.xx);/;
+        my $wrapper = <<'GLSL';
+float simplexValue(vec2 st, vec2 freq, float s, float blend) {
+    return simplexValueWithUvX(st, freq, float(float(st.x * freq.x) + s), blend);
+}
+GLSL
+        my $spliced = ($source =~ s{\Q$simplex_body\E}{$with_uv_x\n$wrapper});
+        die "synth/noise simplex splice changed\n" unless $spliced == 1;
+        my $periodic = ($source =~ s{\Qreturn map(cos(p * TAU), -1.0, 1.0, 0.0, 1.0);\E}
+            {return map(cos(float(p * TAU)), -1.0, 1.0, 0.0, 1.0);}g);
+        die "synth/noise periodicFunction pattern changed\n" unless $periodic == 1;
+        my $octave_old = <<'GLSL';
+vec3 generate_octave(vec2 st, vec2 freq, float s, float blend, float layer) {
+    vec3 color = vec3(0.0);
+    color.r = value(st, freq, s, blend);
+    color.g = value(st, freq, s + 10.0, blend);
+    color.b = value(st, freq, s + 20.0, blend);
+    return color;
+}
+GLSL
+        my $octave_new = <<'GLSL';
+vec3 generate_octave(vec2 st, vec2 freq, float s, float blend, float layer) {
+    vec3 color = vec3(0.0);
+    if (NOISE_TYPE == 10) {
+        float baseX = float(float(st.x * freq.x) + s);
+        color.r = simplexValueWithUvX(st, freq, baseX, blend);
+        color.g = simplexValueWithUvX(st, freq, float(baseX + 10.0), blend);
+        color.b = simplexValueWithUvX(st, freq, float(baseX + 20.0), blend);
+        return color;
+    }
+    color.r = value(st, freq, s, blend);
+    color.g = value(st, freq, s + 10.0, blend);
+    color.b = value(st, freq, s + 20.0, blend);
+    return color;
+}
+GLSL
+        my $octave = ($source =~ s{\Q$octave_old\E}{$octave_new});
+        die "synth/noise generate_octave pattern changed\n" unless $octave == 1;
+    }
     return $source;
 }
 

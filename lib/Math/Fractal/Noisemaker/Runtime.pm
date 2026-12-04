@@ -702,6 +702,134 @@ sub metal_divide {
     return _bcn(\&Math::Fractal::Noisemaker::MetalDivision::divide, $a, $b);
 }
 
+# ---- Apple M4 Metal trig and rotate2D FMA lowering ----
+#
+# Bit-exact port of noisemaker-for-cpu src/csl/glsl-runtime.js metalQuarterTurn
+# Sin/metalQuarterTurnCos/metalRotateMat2Vec2 (844c436): Apple Metal's fast-math
+# sin/cos lowering — a multi-term float32 FMA quarter-turn reduction followed by
+# the hardware sin_pt_2 product — and the FMA matrix-schedule 2x2 rotation.
+# Math.sin calls go through JsTrig (bit-exact V8 fdlibm), since the oracle
+# evaluates them with JavaScript Math.sin.
+
+my $_TWO_OVER_PI     = 2 / $PI;
+my $_TWO_OVER_PI_HI  = f32($_TWO_OVER_PI);
+my $_TWO_OVER_PI_LO  = f32($_TWO_OVER_PI - $_TWO_OVER_PI_HI);
+my $_TWO_OVER_PI_LO2 = f32(($_TWO_OVER_PI - $_TWO_OVER_PI_HI) - $_TWO_OVER_PI_LO);
+my $_HALF_PI         = $PI / 2;
+my $_UQ0_23_SCALE    = 8388608;
+my $_SIN_PT2_BIAS    = 2**-26;
+
+# Smallest positive float32 subnormal, by bit pattern.
+my $_F32_MIN_SUBNORMAL = unpack('f<', pack('V', 1));
+
+# Exactly rounded float32 fused multiply-add of float32 operands
+# (glsl-runtime.js fma32, error-free transformation + tie-to-even neighbor).
+sub _fma32 {
+    my ($a, $b, $c) = @_;
+    my $product = $a * $b;
+    my $sum     = $product + $c;
+    my $back    = $sum - $product;
+    my $error   = ($product - ($sum - $back)) + ($c - $back);
+    my $rounded = f32($sum);
+    return $rounded if $error == 0 || $rounded == $sum;
+    my $toward_sum = $sum > $rounded ? 1 : -1;
+    my $neighbor;
+    if ($rounded == 0) {
+        $neighbor = $toward_sum * $_F32_MIN_SUBNORMAL;
+    }
+    else {
+        my $bits = unpack('V', pack('f<', $rounded));
+        $bits += (($rounded > 0) == ($toward_sum > 0)) ? 1 : -1;
+        $neighbor = unpack('f<', pack('V', $bits));
+    }
+    return $rounded if ($rounded + $neighbor) / 2 != $sum;
+    return $error > 0 ? ($rounded > $neighbor ? $rounded : $neighbor)
+                      : ($rounded < $neighbor ? $rounded : $neighbor);
+}
+
+# glsl-runtime.js metalSinPt2Product: UQ0.23 input truncation and the
+# accumulator-biased hardware product.
+sub _metal_sin_pt2_product {
+    my ($y) = @_;
+    return 0.0 if $y == 0;
+    my $yq = POSIX::floor($y * $_UQ0_23_SCALE) / $_UQ0_23_SCALE;
+    my $quotient = $yq == 0 ? $_HALF_PI
+        : Math::Fractal::Noisemaker::JsTrig::js_sin($yq * $_HALF_PI) / $yq;
+    return f32($y * f32($quotient - $_SIN_PT2_BIAS));
+}
+
+# glsl-runtime.js metalReduceQuarterTurn: x * (2 / pi) - q with the multi-term
+# FMA correction when |q| fits UQ0.23.
+sub _metal_reduce_quarter_turn {
+    my ($value) = @_;
+    my $x = f32($value);
+    my $q = POSIX::floor($x * $_TWO_OVER_PI + 0.5);    # JS Math.round
+    my $t;
+    if (abs($q) <= $_UQ0_23_SCALE) {
+        $t = _fma32($x, $_TWO_OVER_PI_LO2,
+            _fma32($x, $_TWO_OVER_PI_LO, _fma32($x, $_TWO_OVER_PI_HI, -$q)));
+    }
+    else {
+        $t = f32($x * $_TWO_OVER_PI - $q);
+    }
+    return ($q, $t);
+}
+
+sub _is_neg_zero {
+    return unpack('V', pack('f<', $_[0])) == 0x80000000 ? 1 : 0;
+}
+
+sub metal_sin {
+    my ($self, $value) = @_;
+    return $NAN if $value != $value || $value == $INF || $value == -$INF;
+    return $value if $value == 0;
+    my ($q, $t) = _metal_reduce_quarter_turn($value);
+    my $quad = (POSIX::fmod($q, 4) + 4) % 4;
+    my $ys = abs($t);
+    my ($mag, $neg);
+    if ($quad % 2 == 1) {
+        $mag = _metal_sin_pt2_product(f32(1 - $ys));
+        $neg = $quad == 3 ? 1 : 0;
+    }
+    else {
+        $mag = _metal_sin_pt2_product($ys);
+        my $t_neg = $t < 0 || ($t == 0 && _is_neg_zero($t)) ? 1 : 0;
+        $neg = ($quad == 2 ? 1 : 0) != $t_neg ? 1 : 0;
+    }
+    return $neg ? -$mag : $mag;
+}
+
+sub metal_cos {
+    my ($self, $value) = @_;
+    return $NAN if $value != $value || $value == $INF || $value == -$INF;
+    return 1.0 if $value == 0;
+    my ($q, $t) = _metal_reduce_quarter_turn($value);
+    my $quad = (POSIX::fmod($q, 4) + 4) % 4;
+    my $ys = abs($t);
+    my ($mag, $neg);
+    if ($quad % 2 == 1) {
+        $mag = _metal_sin_pt2_product($ys);
+        my $t_neg = $t < 0 || ($t == 0 && _is_neg_zero($t)) ? 1 : 0;
+        $neg = ($quad == 1 ? 1 : 0) != $t_neg ? 1 : 0;
+    }
+    else {
+        $mag = _metal_sin_pt2_product(f32(1 - $ys));
+        $neg = $quad == 2 ? 1 : 0;
+    }
+    return $neg ? -$mag : $mag;
+}
+
+# glsl-runtime.js metalRotateMat2Vec2: column-major 2x2 rotation multiply with
+# Metal's FMA schedule, written back into the uv vector in place.
+sub metal_rotate_mat2_vec2 {
+    my ($self, $matrix, $uv) = @_;
+    my $vx = f32($uv->[0]);
+    my $vy = f32($uv->[1]);
+    $uv->[0] = _fma32(f32($matrix->[0]), $vx, f32(f32($matrix->[2]) * $vy));
+    $uv->[1] = _fma32(f32($matrix->[3]), $vy, f32(f32($matrix->[1]) * $vx));
+    return $uv;
+}
+
 # ---- texture ----
 
 sub texture {

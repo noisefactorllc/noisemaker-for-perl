@@ -19,8 +19,8 @@ my $run_pixel = sub {
     $rotate2D__float = sub {
         my ($angle) = @_;
         my ($c, $s);
-        $c = $rt->component_wise('cos', $angle);
-        $s = $rt->component_wise('sin', $angle);
+        $c = $rt->metal_cos($angle);
+        $s = $rt->metal_sin($angle);
         return $rt->construct(4, $c, $rt->unary('-', $s), $s, $c);
     };
     $main__void = sub {
@@ -35,7 +35,7 @@ my $run_pixel = sub {
         $center = $rt->construct(2, $rt->f(0.5));
         scalar do { @{$uv} = map { $rt->f32($_) } @{($rt->binary('-', $uv, $center, 2, 'float'))}; $uv };
         $uv = $rt->assign_swizzle($uv, 'x', $rt->binary('*', $rt->swizzle($uv, 'x'), $aspect, 1, 'float'));
-        scalar do { @{$uv} = map { $rt->f32($_) } @{($rt->matrix_mult($rotate2D__float->($rt->binary('/', $rt->binary('*', $rt->unary('-', $angle), $g->{TAU}, 1, 'float'), $rt->f(360), 1, 'float')), $uv, 2))}; $uv };
+        $rt->metal_rotate_mat2_vec2($rotate2D__float->($rt->construct(1, $rt->binary('*', $rt->unary('-', $angle), $rt->construct(1, $rt->binary('*', $g->{TAU}, $rt->construct(1, $rt->binary('/', $rt->f(1), $rt->f(360), 1, 'float')), 1, 'float')), 1, 'float'))), $uv);
         $uv = $rt->assign_swizzle($uv, 'x', $rt->binary('/', $rt->swizzle($uv, 'x'), $aspect, 1, 'float'));
         scalar do { @{$uv} = map { $rt->f32($_) } @{($rt->binary('+', $uv, $center, 2, 'float'))}; $uv };
         if ($rt->binary('==', $_u_wrap, $rt->i(0))) {

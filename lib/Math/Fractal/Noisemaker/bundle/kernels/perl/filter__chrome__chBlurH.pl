@@ -17,7 +17,7 @@ my $run_pixel = sub {
         my ($_for0_first, $dirPx, $fTaps, $i, $o, $radius, $sigma, $sum, $uv, $w, $wsum);
         $uv = $rt->construct(2, $rt->metal_divide($rt->swizzle($ctx->{frag_coord}, 'xy'), $_u_resolution));
         $dirPx = $rt->construct(2, $rt->f(1), $rt->f(0));
-        $radius = $rt->component_wise('mix', $rt->f(1), $rt->f(16), $rt->binary('/', $_u_smoothness, $rt->f(100), 1, 'float'));
+        $radius = $rt->component_wise('mix', $rt->f(1), $rt->f(16), $rt->construct(1, $rt->binary('*', $rt->construct(1, $_u_smoothness), $rt->construct(1, $rt->binary('/', $rt->f(1), $rt->f(100), 1, 'float')), 1, 'float')));
         $sigma = $rt->component_wise('max', $rt->binary('*', $radius, $rt->f(0.5), 1, 'float'), $rt->f(0.001));
         $fTaps = $rt->component_wise('min', $radius, $rt->f(32));
         $sum = $rt->texture($_u_inputTex, $uv);
