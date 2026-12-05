@@ -115,8 +115,6 @@ compile_ok(
     "search synth\nnoise(speed: osc(sine)).write(o0)\nrender(o0)",
     'osc() automation still compiles for an int parameter');
 
-# --- the four issue probes cross-checked against the pinned reference --------
-
 {
     use lib "$FindBin::Bin/../scripts";
     use ParityOracle qw(resolve_oracle);
