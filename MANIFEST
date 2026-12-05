@@ -415,3 +415,4 @@ t/41-dsl-nonfinite-palette3d.t
 t/42-dsl-let-cycles.t
 t/43-noise4d-scalar-hash.t
 t/44-runtime-fast-paths.t
+t/45-dsl-constant-numeric-params.t
