@@ -8,21 +8,6 @@ use Scalar::Util qw(blessed);
 use JSON::PP ();
 use Math::Fractal::Noisemaker::DSL qw(compile_dsl);
 
-# GAP-038: the DSL compiler rejects a constant int parameter given a
-# non-integer number and a constant float parameter given a non-finite
-# number, at compile time, with the pinned reference's normalizeValue
-# message and the call location (noisemaker-for-cpu
-# 26743342a92e08ae31bddd84da4a61f5036ebd11, src/effects/definition.js):
-#
-#   noise(speed: 2.5)        -> Parameter "speed" must be an integer
-#   noise(speed: 1 / 0)      -> Parameter "speed" must be an integer
-#   noise(speed: 0 / 0)      -> Parameter "speed" must be an integer
-#   adjust(brightness: 1/0)  -> Parameter "brightness" must be a finite number
-#
-# Bool, member and palette parameters keep passing non-finite Numbers
-# through (t/40-dsl-nonfinite-params.t), and the JSON-cloned null of a
-# let-bound non-finite keeps reaching the plan for render-time validation.
-
 my $effects = do {
     my $path = "$FindBin::Bin/../lib/Math/Fractal/Noisemaker/bundle/metadata.json";
     open my $fh, '<:raw', $path or die "cannot read bundle metadata $path: $!";

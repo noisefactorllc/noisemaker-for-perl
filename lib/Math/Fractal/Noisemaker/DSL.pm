@@ -1669,14 +1669,6 @@ sub _normalize_effect {
             _throw("Parameter \"$name\" must be a finite number", $loc) if $pspec->{type} eq 'float';
             _throw("Parameter \"$name\" must be an integer", $loc) if $pspec->{type} eq 'int';
         }
-        # GAP-038: a constant scalar argument matches the reference's
-        # normalizeValue (src/effects/definition.js): a float parameter rejects
-        # a non-finite Number and an int parameter rejects a non-integer
-        # Number (Infinity and NaN included), both at compile with the call's
-        # location. Bool, member and palette parameters keep passing
-        # non-finite Numbers through (GAP-097), and the JSON-cloned null of a
-        # let-bound non-finite stays a render-time rejection. Vectors keep
-        # their own rejection above.
         if (ref $pspec eq 'HASH' && defined $pspec->{type} && exists $params{$name}
             && !ref $params{$name} && _is_number($params{$name})) {
             my $value = $params{$name};
