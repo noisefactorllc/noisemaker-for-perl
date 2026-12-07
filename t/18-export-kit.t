@@ -16,6 +16,7 @@ close $fh;
 
 my $config = JSON::PP::decode_json($config_content);
 is($config->{id}, 'perl', 'export kit id is perl');
+is($config->{series}, '2.0', 'export kit series is 2.0');
 ok($config->{compat}, 'export kit configures compat');
 is($config->{compat}{mode}, 'list', 'compat mode is list');
 
