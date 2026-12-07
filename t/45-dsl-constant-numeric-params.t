@@ -137,7 +137,8 @@ compile_ok(
     if ($configured && !$cpu_dir) {
         BAIL_OUT('Reference verification failed: ' . ($@ || 'unknown resolution error'));
     }
-    my $node_version = eval { qx{node --version 2>/dev/null} } // '';
+    my $null = File::Spec->devnull;
+    my $node_version = eval { qx{node --version 2>$null} } // '';
     my $has_node = $node_version =~ /\Av\d/ ? 1 : 0;
     my $skip = !$cpu_dir
         ? 'pinned noisemaker-for-cpu oracle could not be resolved and verified: '
