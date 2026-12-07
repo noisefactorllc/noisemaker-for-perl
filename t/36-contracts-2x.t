@@ -1,0 +1,439 @@
+use strict;
+use warnings;
+use Test::More;
+use FindBin;
+use lib "$FindBin::Bin/../lib";
+
+use Math::Fractal::Noisemaker::UintMath qw(
+    u32 pcg3d float_bits_to_uint
+);
+use Math::Fractal::Noisemaker::Transpiler::Preprocess qw(normalize);
+use Math::Fractal::Noisemaker::DSL qw(compile_dsl);
+use Math::Fractal::Noisemaker::Iteration qw(compute_iteration_groups);
+use Math::Fractal::Noisemaker::Renderer qw(render_effect render_dsl meta);
+use Math::Fractal::Noisemaker::Surface;
+
+# ---- Integer hash library & fail-closed GLSL #include ----
+
+subtest 'integer hash matches tracked vectors bit for bit' => sub {
+    my @hash_u32_cases = (
+        [0,          129708002,  0.030199944972991943],
+        [1,          2831084092, 0.6591631174087524],
+        [42,         1223963391, 0.28497612476348877],
+        [1337,       3761346165, 0.8757566213607788],
+        [2147483647, 3919530446, 0.9125867486000061],
+        [2147483648, 566699590,  0.13194501399993896],
+        [3735928559, 1730779506, 0.40297847986221313],
+        [4294967295, 3861530882, 0.8990827202796936],
+    );
+    for my $c (@hash_u32_cases) {
+        my $out = Math::Fractal::Noisemaker::UintMath::hash_u32($c->[0]);
+        is($out, $c->[1], "hash_u32($c->[0])");
+        is(Math::Fractal::Noisemaker::UintMath::hash_to_unorm($out), $c->[2], "hash_to_unorm($out)");
+    }
+
+    for my $c (
+        [[0, 0], 817759070],
+        [[1, 2], 2112726488],
+        [[42, 99], 2495159676],
+        [[4294967295, 2147483648], 2323923399],
+        [[123456, 789012], 731245721],
+    ) {
+        is(Math::Fractal::Noisemaker::UintMath::hash_uvec2($c->[0]), $c->[1], "hash_uvec2");
+    }
+
+    for my $c (
+        [[0, 0, 0], 2145236065],
+        [[1, 2, 3], 1493219802],
+        [[17, 31, 63], 3736070669],
+        [[4294967295, 305419896, 2596069104], 2744203245],
+    ) {
+        is(Math::Fractal::Noisemaker::UintMath::hash_uvec3($c->[0]), $c->[1], "hash_uvec3");
+    }
+
+    for my $c (
+        [[0, 0, 0, 0], 2368882721],
+        [[1, 2, 3, 4], 4257183816],
+        [[10, 20, 30, 40], 2443925079],
+        [[4294967295, 0, 2147483648, 1], 604163281],
+    ) {
+        is(Math::Fractal::Noisemaker::UintMath::hash_uvec4($c->[0]), $c->[1], "hash_uvec4");
+    }
+
+    for my $c (
+        [[0, 0, 0], [2611992518, 2833812075, 1058359340]],
+        [[1, 2, 3], [4204755366, 1223881804, 1500469937]],
+        [[7, 19, 41], [2746097713, 466482052, 1646601669]],
+        [[4294967295, 2147483648, 2147483647], [1742533250, 1239973399, 268536087]],
+    ) {
+        is_deeply(pcg3d($c->[0]), $c->[1], "pcg3d");
+    }
+
+    for my $c (
+        [[0, 0], 0, 2145236065],
+        [[-1, -1], 1, 1372802765],
+        [[-123, 456], 42, 944083597],
+        [[1024, -2048], 3735928559, 3714232730],
+    ) {
+        is(Math::Fractal::Noisemaker::UintMath::cell_hash2($c->[0], $c->[1]), $c->[2], "cell_hash2");
+    }
+
+    for my $c (
+        [[0, 0, 0], 0, 2368882721],
+        [[-1, -2, -3], 7, 2712296320],
+        [[15, -31, 63], 99, 1736753617],
+    ) {
+        is(Math::Fractal::Noisemaker::UintMath::cell_hash3($c->[0], $c->[1]), $c->[2], "cell_hash3");
+    }
+
+    for my $c (
+        [-2147483648, 2147483648],
+        [-42, 4294967254],
+        [-1, 4294967295],
+        [0, 0],
+        [1, 1],
+        [12345, 12345],
+    ) {
+        is(Math::Fractal::Noisemaker::UintMath::seed_u32($c->[0]), $c->[1], "seed_u32");
+    }
+
+    for my $c (
+        [0, 0, 817759070, 0.19039934873580933, 1044576268],
+        [1, 0, 1583546800, 0.3686981797218323, 1052558850],
+        [42, 7, 2386313513, 0.5556069016456604, 1057897537],
+        [4294967295, 1337, 1924706804, 0.44813066720962524, 1055224162],
+    ) {
+        is(Math::Fractal::Noisemaker::UintMath::rand_u32($c->[0], $c->[1]), $c->[2], "rand_u32");
+        my $f = Math::Fractal::Noisemaker::UintMath::rand_f32($c->[0], $c->[1]);
+        is($f, $c->[3], "rand_f32");
+        is(float_bits_to_uint($f), $c->[4], "rand_f32 bits");
+    }
+
+    for my $c (
+        [-2.1, -3, 4294967293],
+        [-1.0, -1, 4294967295],
+        [-0.01, -1, 4294967295],
+        [0.0, 0, 0],
+        [3.75, 3, 3],
+    ) {
+        my $li = Math::Fractal::Noisemaker::UintMath::lattice_i32($c->[0]);
+        is($li, $c->[1], "lattice_i32");
+        is(u32($li), $c->[2], "lattice_i32 u32");
+    }
+
+    for my $c (
+        [[0.0, 0.0], [0, 0], 7, 3767225587],
+        [[-0.25, 1.75], [-1, 1], 7, 2803433137],
+        [[-3.99, -0.01], [-4, -1], 7, 3620266538],
+        [[12.5, 0.5], [12, 0], 7, 2006847133],
+    ) {
+        my $cell = Math::Fractal::Noisemaker::UintMath::lattice_ivec2($c->[0]);
+        is_deeply($cell, $c->[1], "lattice_ivec2");
+        is(Math::Fractal::Noisemaker::UintMath::cell_hash2($cell, $c->[2]), $c->[3], "lattice_floor2");
+    }
+
+    for my $c (
+        [[-1.25, 0.5, -0.01], [-2, 0, -1], 99, 1468301898],
+        [[3.75, -2.0, 4.99], [3, -2, 4], 99, 2497827351],
+        [[0.0, -0.5, 100.25], [0, -1, 100], 99, 747315264],
+    ) {
+        my $cell = Math::Fractal::Noisemaker::UintMath::lattice_ivec3($c->[0]);
+        is_deeply($cell, $c->[1], "lattice_ivec3");
+        is(Math::Fractal::Noisemaker::UintMath::cell_hash3($cell, $c->[2]), $c->[3], "lattice_ivec3 hash");
+    }
+};
+
+subtest 'glsl #include preprocessor expands and fails closed' => sub {
+    my $src = <<'GLSL';
+#version 300 es
+precision highp float;
+// #include "shared/missing_line.glsl"
+/* #include "shared/missing_block.glsl" */
+#include "shared/hash.glsl"
+#include "shared/hash.glsl"
+out vec4 fragColor;
+void main() {
+    uint h = nm_hash_u32(42u);
+    fragColor = vec4(nm_hash_to_unorm(h), 0.0, 0.0, 1.0);
+}
+GLSL
+
+    my $norm = normalize($src);
+    like($norm->{source}, qr/uint nm_hash_u32\(uint u\)/, 'shared/hash.glsl expanded');
+    my $count = () = $norm->{source} =~ /uint nm_hash_u32\(uint u\)/g;
+    is($count, 1, 'duplicate #include deduplicated');
+    unlike($norm->{source}, qr/#include\s+"shared\/hash\.glsl"/, '#include directive removed');
+
+    for my $bad (
+        "#include \"shared/nonexistent.glsl\"\nvoid main() {}\n",
+        "#include \"../shared/hash.glsl\"\nvoid main() {}\n",
+        "#include \"other/hash.glsl\"\nvoid main() {}\n",
+        "#include <shared/hash.glsl>\nvoid main() {}\n",
+        "#include \"shared/hash.glsl\" extra\nvoid main() {}\n",
+    ) {
+        my $ok = eval { normalize($bad); 1 };
+        ok(!$ok, "refused invalid #include: $bad");
+    }
+
+    my $cyclic = {
+        'shared/a.glsl' => "#include \"shared/b.glsl\"\n",
+        'shared/b.glsl' => "#include \"shared/a.glsl\"\n",
+    };
+    my $ok = eval { normalize("#include \"shared/a.glsl\"\nvoid main() {}\n", {}, undef, $cyclic); 1 };
+    ok(!$ok, 'cyclic #include refused');
+};
+
+# ---- Discrete integer rounding, 2^24 refusal, round-before-clamp ----
+
+subtest 'discrete int rounding, 2^24 refusal, and round-before-clamp' => sub {
+    is(Math::Fractal::Noisemaker::Renderer::js_round(0.49999999999999994), 0, '0.49999999999999994 -> 0');
+    is(Math::Fractal::Noisemaker::Renderer::js_round(0.5), 1, '0.5 -> 1');
+    is(Math::Fractal::Noisemaker::Renderer::js_round(-0.5), 0, '-0.5 -> 0');
+    is(Math::Fractal::Noisemaker::Renderer::js_round(-0.5000000000000001), -1, '-0.5000000000000001 -> -1');
+    is(Math::Fractal::Noisemaker::Renderer::js_round(2.5), 3, '2.5 -> 3');
+    is(Math::Fractal::Noisemaker::Renderer::js_round(-2.5), -2, '-2.5 -> -2');
+    is(Math::Fractal::Noisemaker::Renderer::js_round(4503599627370495.5), 4503599627370496, '2^52 - 0.5');
+
+    # Round BEFORE clamp.
+    is(Math::Fractal::Noisemaker::Renderer::coerce_discrete_int(8.4, min => 1, max => 8, clamp => 1), 8, '8.4 rounds to 8');
+    is(Math::Fractal::Noisemaker::Renderer::coerce_discrete_int(8.5, min => 1, max => 8, clamp => 1), 8, '8.5 rounds to 9 clamped to 8');
+    is(Math::Fractal::Noisemaker::Renderer::coerce_discrete_int(-2.5, min => -10, max => 10, clamp => 1), -2, '-2.5 -> -2');
+    is(Math::Fractal::Noisemaker::Renderer::coerce_discrete_int(2.5, min => -10, max => 10, clamp => 1), 3, '2.5 -> 3');
+    is(Math::Fractal::Noisemaker::Renderer::coerce_discrete_int(-0.5, min => -10, max => 10, clamp => 1), 0, '-0.5 -> 0');
+
+    # Boundary acceptance at |round(x)| < 2^24.
+    is(Math::Fractal::Noisemaker::Renderer::coerce_discrete_int(16777215), 16777215, '2^24 - 1 ok');
+    is(Math::Fractal::Noisemaker::Renderer::coerce_discrete_int(-16777215), -16777215, '-(2^24 - 1) ok');
+    is(Math::Fractal::Noisemaker::Renderer::coerce_discrete_int(-16777215.5), -16777215, '-16777215.5 rounds to -16777215 ok');
+
+    # Refusal at |round(x)| >= 2^24 and non-finite.
+    my $inf = 9**9**9;
+    my $nan = $inf - $inf;
+    for my $bad ($nan, $inf, -$inf, 16777216, -16777216, 16777215.5, -16777216.5) {
+        my $ok = eval { Math::Fractal::Noisemaker::Renderer::coerce_discrete_int($bad); 1 };
+        ok(!$ok, "refused out-of-range/non-finite discrete int: $bad");
+    }
+
+    # End-to-end render_effect rounds fractional int parameters and refuses >= 2^24.
+    my $r_round = render_effect('synth/noise', { octaves => 2.5 }, undef, width => 2, height => 2);
+    my $r_exact = render_effect('synth/noise', { octaves => 3 }, undef, width => 2, height => 2);
+    is($r_round->to_rgba8, $r_exact->to_rgba8, 'fractional int octaves 2.5 rounds to 3');
+
+    my $ok_big = eval { render_effect('synth/noise', { seed => 16777216 }, undef, width => 2, height => 2); 1 };
+    ok(!$ok_big, 'seed >= 2^24 refused');
+};
+
+# ---- shaders pragma at all 3 precisions ----
+
+subtest 'shaders pragma at all 3 precisions and errors' => sub {
+    my $effects = meta()->{effects};
+    for my $ver ('1', '1.0', '1.0.353') {
+        my $plan = compile_dsl("search synth\nshaders $ver\nsolid().write(o0)\nrender(o0)", $effects);
+        is($plan->{shaders}, $ver, "shaders $ver preserved");
+        ok($plan->{legacy_1x}, "legacy_1x true for $ver");
+    }
+
+    my $plan_2x = compile_dsl("search synth\nsolid().write(o0)\nrender(o0)", $effects);
+    ok(!defined $plan_2x->{shaders}, '2.x program has undef shaders');
+    ok(!$plan_2x->{legacy_1x}, '2.x program has false legacy_1x');
+
+    for my $bad (
+        "shaders 1\nsearch synth\nsolid().write(o0)\nrender(o0)",
+        "search synth\nshaders 1\nshaders 1.0\nsolid().write(o0)\nrender(o0)",
+        "search synth\nsolid().write(o0)\nshaders 1\nrender(o0)",
+        "search synth\nshaders 2\nsolid().write(o0)\nrender(o0)",
+        "search synth\nshaders 1.0.353.1\nsolid().write(o0)\nrender(o0)",
+        "search synth\nshaders 1 .0\nsolid().write(o0)\nrender(o0)",
+        "search synth\nshaders 1.0 extra\nsolid().write(o0)\nrender(o0)",
+        "search synth\nshaders\n1.0\nsolid().write(o0)\nrender(o0)",
+    ) {
+        my $ok = eval { compile_dsl($bad, $effects); 1 };
+        ok(!$ok, "rejected malformed shaders pragma");
+    }
+
+    my %custom = (
+        %$effects,
+        'synth/shaders' => {
+            namespace => 'synth', func => 'shaders', kind => 'generator',
+            domain => 'image', params => {}, paramOrder => [], textures => {}, passes => [],
+        },
+    );
+    my $plan_call = compile_dsl("search synth\nshaders().write(o0)\nrender(o0)", \%custom);
+    ok(!defined $plan_call->{shaders}, 'shaders() call is not a directive');
+    is($plan_call->{chains}[0]{steps}[0]{effect_id}, 'synth/shaders', 'shaders() resolves as effect');
+};
+
+# ---- _id: state keying, duplicate refusal, and Renderer state API ----
+
+subtest '_id: state keying and duplicate rejection' => sub {
+    my $effects = meta()->{effects};
+    my $plan = compile_dsl(
+        "search synth, filter\nnoise(_id: \"src1\", seed: 1).invert(_id: \"inv1\").write(o0)\nrender(o0)",
+        $effects,
+    );
+    my $steps = $plan->{chains}[0]{steps};
+    is($steps->[0]{element_id}, 'src1', 'element_id on first step');
+    is($steps->[1]{element_id}, 'inv1', 'element_id on second step');
+
+    my $renderer = Math::Fractal::Noisemaker::Renderer->new;
+    is(Math::Fractal::Noisemaker::Renderer->key_of($steps->[0], 0), 'id_src1@synth/noise', 'key_of with _id');
+    my $unkeyed = { kind => 'effect', effect_id => 'synth/noise' };
+    is(Math::Fractal::Noisemaker::Renderer->key_of($unkeyed, 3), 'node_3', 'key_of without _id');
+
+    my $spec = { textures => { global_ca_state => {} } };
+    my $old_keys = $renderer->state_keys_of($unkeyed, 0, $spec);
+    my $new_keys = $renderer->state_keys_of({ kind => 'effect', effect_id => 'synth/cellularAutomata', element_id => 'caA' }, 0, $spec);
+    is_deeply($old_keys, { global_ca_state => 'node_0_global_ca_state' }, 'state_keys_of unkeyed');
+    is_deeply($new_keys, { global_ca_state => 'id_caA@synth/cellularAutomata_global_ca_state' }, 'state_keys_of keyed');
+    $renderer->state_buffers->{'node_0_global_ca_state'} = 'BUF';
+    ok($renderer->move_state($old_keys, $new_keys), 'move_state moved buffer');
+    is($renderer->state_buffers->{'id_caA@synth/cellularAutomata_global_ca_state'}, 'BUF', 'buffer moved to new key');
+    ok(!exists $renderer->state_buffers->{'node_0_global_ca_state'}, 'old key removed');
+
+    for my $bad (
+        "search synth, filter\nnoise(_id: \"dup\").invert(_id: \"dup\").write(o0)\nrender(o0)",
+        "search synth\nnoise(_id: \"\").write(o0)\nrender(o0)",
+        "search synth\nnoise(_id: 42).write(o0)\nrender(o0)",
+    ) {
+        my $ok = eval { compile_dsl($bad, $effects); 1 };
+        ok(!$ok, "refused invalid/duplicate _id");
+    }
+};
+
+# ---- State scope isolation and cooperatingGroups ----
+
+subtest 'state scope isolation and cooperatingGroups' => sub {
+    my $ca2d = meta()->{effects}{'synth/cellularAutomata'};
+    my $ca3d = meta()->{effects}{'synth3d/cellularAutomata3d'};
+    ok(!defined Math::Fractal::Noisemaker::Iteration::cooperating_group_for($ca2d, 'global_ca_state'), '2d ca no group');
+    ok(!defined Math::Fractal::Noisemaker::Iteration::cooperating_group_for($ca3d, 'global_ca_state'), '3d ca no group');
+    ok(!Math::Fractal::Noisemaker::Iteration::shared_global_texture($ca2d, 'global_ca_state'), '2d ca isolated');
+    ok(!Math::Fractal::Noisemaker::Iteration::shared_global_texture($ca3d, 'global_ca_state'), '3d ca isolated');
+
+    my $writer = {
+        textures => { global_custom => {} },
+        cooperatingGroups => [
+            { group => 'customPair', role => 'owner', resources => { global_custom => 'read-write' } },
+        ],
+    };
+    my $reader = {
+        textures => {},
+        cooperatingGroups => [
+            { group => 'customPair', role => 'consumer', resources => { global_custom => 'read' } },
+        ],
+    };
+    is(Math::Fractal::Noisemaker::Iteration::cooperating_group_for($writer, 'global_custom')->{group}, 'customPair', 'declared owner group');
+    is(Math::Fractal::Noisemaker::Iteration::cooperating_group_for($reader, 'global_custom')->{group}, 'customPair', 'declared consumer group');
+    ok(Math::Fractal::Noisemaker::Iteration::shared_global_texture($writer, 'global_custom'), 'writer shares customPair');
+    ok(Math::Fractal::Noisemaker::Iteration::shared_global_texture($reader, 'global_custom'), 'reader shares customPair');
+};
+
+# ---- Inline starters on 2.x vs shaders 1* refusal ----
+
+subtest 'inline starters on 2.x and legacy 1x refusal' => sub {
+    my $effects = meta()->{effects};
+    my %catalog = (
+        %$effects,
+        'synth/dualStarter' => {
+            namespace => 'synth', func => 'dualStarter', kind => 'generator',
+            domain => 'image', starter => 1,
+            params => {
+                firstTex  => { type => 'surface', default => 'none' },
+                secondTex => { type => 'surface', default => 'none' },
+            },
+            paramOrder => ['firstTex', 'secondTex'],
+            textures => {}, passes => [],
+        },
+    );
+
+    my $plan1 = compile_dsl("search synth\nsolid(color: #ff0000).dualStarter().write(o0)\nrender(o0)", \%catalog);
+    my $s1 = $plan1->{chains}[0]{steps}[1];
+    ok($s1->{inline_starter}, 'inline_starter flag set');
+    is($s1->{surfaces}{firstTex}, '@current', 'incoming image fills first unset surface input');
+    ok(!exists $s1->{surfaces}{secondTex}, 'second surface input untouched');
+
+    my $plan2 = compile_dsl(
+        "search synth\nsolid(color: #00ff00).write(o1)\nsolid(color: #ff0000).dualStarter(firstTex: o1).write(o0)\nrender(o0)",
+        \%catalog,
+    );
+    my $s2 = $plan2->{chains}[1]{steps}[1];
+    is_deeply($s2->{surfaces}{firstTex}, ['surface', 'o1'], 'authored firstTex preserved');
+    is($s2->{surfaces}{secondTex}, '@current', 'incoming image fills second unset surface input');
+
+    my $rendered = render_dsl("search synth\nsolid(color: #ff0000).solid(color: #0000ff).write(o0)\nrender(o0)", width => 4, height => 4);
+    is_deeply([unpack 'C4', $rendered->to_rgba8], [0, 0, 255, 255], 'inline starter without surface input replaces chain image');
+
+    for my $ver ('1', '1.0', '1.0.353') {
+        my $ok = eval { compile_dsl("search synth\nshaders $ver\nsolid().solid().write(o0)\nrender(o0)", \%catalog); 1 };
+        ok(!$ok, "shaders $ver rejects inline starter");
+    }
+};
+
+# ---- Particle emitter surface forwarding ----
+
+subtest 'particle emitter surfaces forward to downstream behaviors' => sub {
+    my $surf_a = Math::Fractal::Noisemaker::Surface->new(4, 4);
+    my $surf_b = Math::Fractal::Noisemaker::Surface->new(4, 4);
+    my $surf_override = Math::Fractal::Noisemaker::Surface->new(4, 4);
+    my $surfaces = { o1 => $surf_a, o2 => $surf_b, o3 => $surf_override };
+
+    my $behavior_def = {
+        textures => {},
+        params => {
+            heightTex  => { type => 'surface', default => 'none', colorModeUniform => 'fieldActive' },
+            diffuseTex => { type => 'surface', default => 'none', colorModeUniform => 'diffuseActive' },
+        },
+    };
+    my $emit_step = {
+        kind => 'effect', effect_id => 'render/pointsEmit',
+        surfaces => { heightTex => ['surface', 'o1'], diffuseTex => ['surface', 'o2'] },
+    };
+    my $b1 = { kind => 'effect', effect_id => 'points/flow', surfaces => {} };
+    my $b2 = { kind => 'effect', effect_id => 'points/flow', surfaces => { heightTex => ['surface', 'o3'] } };
+    my $b3 = { kind => 'effect', effect_id => 'points/flow', surfaces => {} };
+
+    my $fwd = Math::Fractal::Noisemaker::Renderer::_particle_forwarded_surfaces($emit_step, undef, $surfaces);
+    is($fwd->{heightTex}, $surf_a, 'forwarded heightTex');
+    is($fwd->{diffuseTex}, $surf_b, 'forwarded diffuseTex');
+
+    my $in1 = Math::Fractal::Noisemaker::Renderer::_inputs_for_step($b1, undef, $surfaces, undef, $fwd, $behavior_def);
+    is($in1->{heightTex}, $surf_a, 'b1 inherits heightTex');
+    is($in1->{diffuseTex}, $surf_b, 'b1 inherits diffuseTex');
+
+    my $in2 = Math::Fractal::Noisemaker::Renderer::_inputs_for_step($b2, undef, $surfaces, undef, $fwd, $behavior_def);
+    is($in2->{heightTex}, $surf_override, 'b2 explicit override wins');
+    is($in2->{diffuseTex}, $surf_b, 'b2 still inherits diffuseTex');
+
+    my $in3 = Math::Fractal::Noisemaker::Renderer::_inputs_for_step($b3, undef, $surfaces, undef, $fwd, $behavior_def);
+    is($in3->{heightTex}, $surf_a, 'b3 still sees emitter heightTex');
+    is($in3->{diffuseTex}, $surf_b, 'b3 still sees emitter diffuseTex');
+};
+
+# ---- Portable v2 admission, pass normalization, and param aliases ----
+
+subtest 'portable v2 admission and param aliases' => sub {
+    require Math::Fractal::Noisemaker::Portable;
+
+    my $legacy = { func => 'solid', passes => [] };
+    is(Math::Fractal::Noisemaker::Portable::assert_supported_portable_definition($legacy, 'synth/solid'), $legacy, 'legacy admitted');
+
+    my $v1 = { format => 'noisemaker-portable-effect', version => 1, passes => [] };
+    my $v2 = { format => 'noisemaker-portable-effect', version => 2, passes => { main => { name => 'main' } } };
+    is(Math::Fractal::Noisemaker::Portable::assert_supported_portable_definition($v1, 'synth/v1'), $v1, 'v1 admitted');
+    is(Math::Fractal::Noisemaker::Portable::assert_supported_portable_definition($v2, 'synth/v2'), $v2, 'v2 admitted');
+    is_deeply(Math::Fractal::Noisemaker::Portable::normalize_passes($v2->{passes}), [{ name => 'main' }], 'object-keyed passes normalized');
+
+    for my $bad (
+        { format => 'other', version => 2 },
+        { format => 'noisemaker-portable-effect', version => 0 },
+        { format => 'noisemaker-portable-effect', version => 3 },
+        { format => 'noisemaker-portable-effect', version => '2x' },
+        { format => 'noisemaker-portable-effect', version => 2.5 },
+        { format => 'noisemaker-portable-effect', version => JSON::PP::true },
+    ) {
+        my $ok = eval { Math::Fractal::Noisemaker::Portable::assert_supported_portable_definition($bad, 'synth/bad'); 1 };
+        ok(!$ok, 'refused unsupported portable definition');
+    }
+};
+
+done_testing;

@@ -27,6 +27,10 @@ use Math::Fractal::Noisemaker::Transpiler::Parser      qw(parse);
 use Math::Fractal::Noisemaker::Transpiler::Codegen     qw(emit_perl);
 use Math::Fractal::Noisemaker::Transpiler::SharedEnums qw(%SHARED_ENUMS);
 use Math::Fractal::Noisemaker::KernelCache ();
+use Math::Fractal::Noisemaker::Portable qw(
+    assert_supported_portable_definition
+    normalize_passes
+);
 
 our @EXPORT_OK = qw(build run bundle_dir);
 our $STATEFUL_REVISION = 'a024dc3a960cc44af454abc7aebce50456c194e6';
@@ -242,9 +246,10 @@ sub build {
         if (!$eff) {
             die "cannot fetch $eid: " . ($@ || "no effect returned\n");
         }
+        assert_supported_portable_definition($eff, $eid);
         _resolve_shared_enums($eff->{params});
         my $defines = runtime_defines($eff->{params});
-        my $source_passes = $eff->{passes};
+        my $source_passes = normalize_passes($eff->{passes});
         if ($authored{$eid}) {
             my %seen;
             $source_passes = [map {
@@ -329,7 +334,7 @@ sub build {
             if $eff->{externalTexture};
         $bundle->{effects}{$eid}{paramAliases} = $eff->{paramAliases}
             if $eff->{paramAliases};
-        for my $field (qw(domain outputTex outputTex3d outputGeo loopRole)) {
+        for my $field (qw(domain outputTex outputTex3d outputGeo loopRole cooperatingGroups starter tiling samplingRadius loopLevel format version)) {
             $bundle->{effects}{$eid}{$field} = $eff->{$field}
                 if defined $eff->{$field};
         }

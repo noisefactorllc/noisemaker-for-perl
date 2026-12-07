@@ -29,6 +29,9 @@ use Exporter 'import';
 our @EXPORT_OK = qw(
     u32 umul uadd usub ushl ushr uand uor uxor
     glsl_mod pcg3d hash_uint32 hash_uint hash_uint_lcg
+    hash_u32 hash_uvec2 hash_uvec3 hash_uvec4 hash_to_unorm
+    seed_u32 rand_u32 rand_f32
+    lattice_i32 lattice_ivec2 lattice_ivec3 cell_hash2 cell_hash3
     float_bits_to_uint uint_bits_to_float
     pack_half_2x16 unpack_half_2x16
     fdiv
@@ -194,6 +197,66 @@ sub hash_uint_lcg {
 
 # stdlib.hashUint is a bare alias for hashUint32 in glsl-runtime.js.
 *hash_uint = \&hash_uint32;
+*hash_u32  = \&hash_uint_lcg;
+
+sub hash_uvec2 {
+    my ($v2) = @_;
+    return hash_u32(uxor(u32($v2->[0]), hash_u32($v2->[1])));
+}
+
+sub hash_uvec3 {
+    my ($v3) = @_;
+    return hash_u32(uxor(u32($v3->[0]), hash_u32(uxor(u32($v3->[1]), hash_u32($v3->[2])))));
+}
+
+sub hash_uvec4 {
+    my ($v4) = @_;
+    return hash_u32(uxor(u32($v4->[0]), hash_u32(uxor(u32($v4->[1]), hash_u32(uxor(u32($v4->[2]), hash_u32($v4->[3])))))));
+}
+
+sub hash_to_unorm {
+    my ($h) = @_;
+    my $val = ushr($h, 8) * (1.0 / 16777216.0);
+    return unpack('f', pack('f', $val));
+}
+
+sub seed_u32 { u32($_[0]) }
+
+sub rand_u32 {
+    my ($seed, $index) = @_;
+    return hash_uvec2([u32($seed), u32($index)]);
+}
+
+sub rand_f32 {
+    my ($seed, $index) = @_;
+    return hash_to_unorm(rand_u32($seed, $index));
+}
+
+sub lattice_i32 {
+    my ($x) = @_;
+    my $xf = unpack('f', pack('f', 0 + $x));
+    return int(POSIX::floor($xf));
+}
+
+sub lattice_ivec2 {
+    my ($v2) = @_;
+    return [lattice_i32($v2->[0]), lattice_i32($v2->[1])];
+}
+
+sub lattice_ivec3 {
+    my ($v3) = @_;
+    return [lattice_i32($v3->[0]), lattice_i32($v3->[1]), lattice_i32($v3->[2])];
+}
+
+sub cell_hash2 {
+    my ($cell, $seed) = @_;
+    return hash_uvec3([u32($cell->[0]), u32($cell->[1]), u32($seed)]);
+}
+
+sub cell_hash3 {
+    my ($cell, $seed) = @_;
+    return hash_uvec4([u32($cell->[0]), u32($cell->[1]), u32($cell->[2]), u32($seed)]);
+}
 
 # Reinterpret a float32's bits as a uint32 (GLSL floatBitsToUint). The value
 # is first rounded to float32 by pack('f'), matching JS Float32Array[0] = f.

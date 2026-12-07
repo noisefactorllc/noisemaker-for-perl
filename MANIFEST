@@ -22,6 +22,7 @@ lib/Math/Fractal/Noisemaker/OverlayGen.pm
 lib/Math/Fractal/Noisemaker/PNG.pm
 lib/Math/Fractal/Noisemaker/PaletteData.pm
 lib/Math/Fractal/Noisemaker/PassRunner.pm
+lib/Math/Fractal/Noisemaker/Portable.pm
 lib/Math/Fractal/Noisemaker/Renderer.pm
 lib/Math/Fractal/Noisemaker/Runtime.pm
 lib/Math/Fractal/Noisemaker/Sampler.pm
@@ -398,6 +399,7 @@ t/data/cpu-sync/metal-division-m4.json
 t/data/cpu-sync/nearest-texel-m4.json
 t/34-median-cpu-sync.t
 t/35-param-aliases.t
+t/36-contracts-2x.t
 t/data/cpu-adapter-sync/median-radius-2.rgba
 t/data/cpu-adapter-sync/median-radius-3.rgba
 t/data/cpu-adapter-sync/median-radius-1.rgba

@@ -158,7 +158,9 @@ sub _coerce {
         if (defined $value && !looks_like_number($value)) {    # enum name lookup
             return 0;    # CDN member with no inline choices: 0th member
         }
-        return int(defined $value ? $value : 0);
+        return $t eq 'int'
+            ? coerce_discrete_int(defined $value ? $value : 0)
+            : int(defined $value ? $value : 0);
     }
     if ($t eq 'bool' || $t eq 'boolean') {
         if (defined $value && $value =~ /^\s*(?:1|true|yes|on)\s*$/i) { return 1 }
@@ -168,10 +170,46 @@ sub _coerce {
     return $value;
 }
 
+use constant DISCRETE_INT_LIMIT => 16777216;    # 2^24
+
 sub _finite_number {
     my ($value) = @_;
     return defined $value && !ref $value && looks_like_number($value)
         && POSIX::isfinite(0 + $value);
+}
+
+# Exact binary64 ECMAScript Math.round semantics: half rounds toward +Infinity
+# without x + 0.5 overflow at 0.49999999999999994; discrete zero canonicalizes to 0.
+sub js_round {
+    my ($value) = @_;
+    die "expected a finite number\n" unless _finite_number($value);
+    my $n = 0 + $value;
+    my $whole = POSIX::floor($n);
+    my $rounded = ($n - $whole) >= 0.5 ? ($whole + 1) : $whole;
+    return $rounded == 0 ? 0 : $rounded;
+}
+
+# Round via js_round, refuse non-finite or |round(x)| >= 2^24, and optionally
+# clamp to [min, max] after rounding.
+sub coerce_discrete_int {
+    my ($value, %opt) = @_;
+    die "expected a finite integer\n"
+        if !defined $value || ref $value || JSON::PP::is_bool($value) || !_finite_number($value);
+    my $rounded = js_round($value);
+    if (abs($rounded) >= DISCRETE_INT_LIMIT) {
+        die "integer magnitude must be below 2^24 (" . DISCRETE_INT_LIMIT . ")\n";
+    }
+    if ($opt{clamp}) {
+        if (defined $opt{min}) {
+            my $lo = js_round($opt{min});
+            $rounded = $lo if $rounded < $lo;
+        }
+        if (defined $opt{max}) {
+            my $hi = js_round($opt{max});
+            $rounded = $hi if $rounded > $hi;
+        }
+    }
+    return $rounded == 0 ? 0 : $rounded;
 }
 
 # The consumer-range spec upstream's expander builds for automation scaling
@@ -299,8 +337,15 @@ sub _validate_parameters {
         }
         elsif ($type =~ /\A(?:int|enum|member|palette)\z/) {
             if (_finite_number($value)) {
-                $bad->('expected an integer') unless $value == int($value);
-                _check_range($spec, $value, $bad);
+                if ($type eq 'int') {
+                    my $rounded = eval { coerce_discrete_int($value) };
+                    $bad->($@ =~ s/\n\z//r) if $@;
+                    _check_range($spec, $rounded, $bad);
+                }
+                else {
+                    $bad->('expected an integer') unless $value == int($value);
+                    _check_range($spec, $value, $bad);
+                }
             }
             else {
                 my $choices = ref $spec->{choices} eq 'HASH' ? $spec->{choices} : {};
@@ -1153,18 +1198,43 @@ sub _resolve_surface_marker {
     return $surf;
 }
 
+# Resolve heightTex/diffuseTex set on a particle pipeline owner (render/pointsEmit)
+# so downstream behaviors inherit them when omitted without leaking overrides.
+sub _particle_forwarded_surfaces {
+    my ($step, $current, $surfaces) = @_;
+    my $bundle = _chain_bundle($current);
+    my %forwarded;
+    my $step_surfaces = $step->{surfaces} || {};
+    for my $name (qw(heightTex diffuseTex)) {
+        next unless exists $step_surfaces->{$name};
+        my $surf = _resolve_surface_marker($step_surfaces->{$name}, $bundle->{image}, $surfaces);
+        $forwarded{$name} = $surf if defined $surf;
+    }
+    return \%forwarded;
+}
+
 # Mirror the JS renderer's per-step binding: the chain's current image is the
 # effect's inputTex; each surface param is bound by param name (the path
 # render_effect resolves), and external textures (imageTex/textTex/named)
 # pass straight through. Explicit surface args and inputTex-defaults win over
 # them.
 sub _inputs_for_step {
-    my ($step, $current, $surfaces, $external_textures) = @_;
+    my ($step, $current, $surfaces, $external_textures, $particle_surfaces, $effect_def) = @_;
     my $bundle = _chain_bundle($current);
     my %inputs = %{ $external_textures || {} };
     $inputs{inputTex}   = $bundle->{image} if defined $bundle->{image};
     $inputs{inputTex3d} = $bundle->{volume} if defined $bundle->{volume};
     $inputs{inputGeo}   = $bundle->{geometry} if defined $bundle->{geometry};
+    if (ref $particle_surfaces eq 'HASH' && %$particle_surfaces) {
+        my $def = $effect_def || (meta()->{effects} || {})->{ $step->{effect_id} // '' } || {};
+        my $params_def = $def->{params} || {};
+        for my $name (qw(heightTex diffuseTex)) {
+            my $pspec = $params_def->{$name};
+            next unless ref $pspec eq 'HASH' && ($pspec->{type} // '') eq 'surface';
+            next unless defined $particle_surfaces->{$name};
+            $inputs{$name} = $particle_surfaces->{$name};
+        }
+    }
     for my $pname (sort keys %{ $step->{surfaces} }) {
         my $surf = _resolve_surface_marker($step->{surfaces}{$pname}, $bundle->{image}, $surfaces);
         $inputs{$pname} = $surf if defined $surf;
@@ -1261,9 +1331,15 @@ sub _run_iteration_group {
     my $last;
     for my $iteration (0 .. $count - 1) {
         my $step_input = $group_input;
+        my $particle_surfaces;
         for my $state (@states) {
+            my $is_particle_owner = exists(($state->{eff}{textures} || {})->{global_xyz}) ? 1 : 0;
+            if ($is_particle_owner) {
+                $particle_surfaces = _particle_forwarded_surfaces($state->{step}, $step_input, $surfaces);
+            }
+            my $inherited = $is_particle_owner ? undef : $particle_surfaces;
             my $inputs = _inputs_for_step(
-                $state->{step}, $step_input, $surfaces, $external_textures);
+                $state->{step}, $step_input, $surfaces, $external_textures, $inherited, $state->{eff});
             my $step_input_bundle = _chain_bundle($step_input);
             $step_input = _run_state_once(
                 $state, $inputs, \@states, \%group_resources,
@@ -1414,6 +1490,7 @@ sub new {
                 ? $options{on_sink_error}
                 : \&_report_sink_error,
         ),
+        state_buffers => {},
         sink_descriptor => {
             width => 0, height => 0, format => 'rgba8unorm',
             colorSpace => 'srgb', alphaMode => 'straight', fps => 60,
@@ -1422,7 +1499,49 @@ sub new {
     }, $class;
 }
 
-sub sink_manager { $_[0]{sink_manager} }
+sub sink_manager  { $_[0]{sink_manager} }
+sub state_buffers { $_[0]{state_buffers} }
+
+sub key_of {
+    my ($class_or_self, $step, $step_index) = @_;
+    return undef unless ref $step eq 'HASH' && ($step->{kind} // '') eq 'effect';
+    my $element_id = $step->{element_id};
+    if (defined $element_id && !ref $element_id && $element_id ne '') {
+        my $op = $step->{effect_id};
+        return defined $op ? "id_${element_id}\@${op}" : "id_${element_id}";
+    }
+    return "node_${step_index}";
+}
+
+sub state_keys_of {
+    my ($self, $step, $step_index, $effect_spec) = @_;
+    my $prefix = $self->key_of($step, $step_index);
+    return undef unless defined $prefix;
+    my $spec = defined $effect_spec ? $effect_spec : (meta()->{effects} || {})->{ $step->{effect_id} // '' };
+    return {} unless ref $spec eq 'HASH';
+    my %keys;
+    for my $tex_name (keys %{ $spec->{textures} || {} }) {
+        $keys{$tex_name} = "${prefix}_${tex_name}";
+    }
+    return \%keys;
+}
+
+sub move_state {
+    my ($self, $from_keys, $to_keys) = @_;
+    return 0 unless ref $from_keys eq 'HASH' && ref $to_keys eq 'HASH';
+    my $moved = 0;
+    my $buffers = $self->{state_buffers};
+    for my $tex_name (keys %$from_keys) {
+        my $old_key = $from_keys->{$tex_name};
+        my $new_key = $to_keys->{$tex_name};
+        next if !defined $new_key || $new_key eq '' || $old_key eq $new_key;
+        if (exists $buffers->{$old_key}) {
+            $buffers->{$new_key} = delete $buffers->{$old_key};
+            $moved = 1;
+        }
+    }
+    return $moved;
+}
 
 sub add_sink {
     my ($self, $sink) = @_;

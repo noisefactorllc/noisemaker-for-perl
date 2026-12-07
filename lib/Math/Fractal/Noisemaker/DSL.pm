@@ -327,16 +327,68 @@ sub search_namespace {
     _throw('Expected namespace after search', _location($token));
 }
 
+sub is_shaders_directive_start {
+    my ($self) = @_;
+    my $token = $self->peek;
+    return 0 unless $token->{type} eq 'identifier' && $token->{lexeme} eq 'shaders';
+    my $next = $self->peek(1);
+    return ($next->{lexeme} ne '(' && $next->{lexeme} ne '.') ? 1 : 0;
+}
+
+sub parse_shaders_directive {
+    my ($self, $ast) = @_;
+    my $start = $self->{tokens}[ $self->{current} ];
+    $self->{current}++;
+    _throw('Only one shaders directive is allowed per program', _location($start))
+        if defined $ast->{shaders};
+    if (@{ $ast->{chains} } || @{ $ast->{bindings} } || defined $ast->{render}) {
+        _throw("'shaders' directive must appear before other statements", _location($start));
+    }
+    if (!@{ $ast->{search} }) {
+        _throw("'shaders' directive must follow the search directive", _location($start));
+    }
+    my $first = $self->peek;
+    if ($first->{type} ne 'number' || $first->{line} != $start->{line}) {
+        _throw('The shaders version must be a 1.x version (1, 1.0, or 1.0.353)', _location($first));
+    }
+    my $prev = $self->{tokens}[ $self->{current} ];
+    $self->{current}++;
+    my $version = $prev->{lexeme};
+    while ($self->peek->{type} eq 'number'
+        && substr($self->peek->{lexeme}, 0, 1) eq '.'
+        && $self->peek->{line} == $prev->{line}
+        && $self->peek->{column} == $prev->{column} + length($prev->{lexeme}))
+    {
+        $prev = $self->{tokens}[ $self->{current} ];
+        $self->{current}++;
+        $version .= $prev->{lexeme};
+    }
+    my $trailing = $self->peek;
+    if ($trailing->{line} == $start->{line}
+        && $trailing->{type} ne 'eof'
+        && !($trailing->{type} eq 'punctuation' && $trailing->{lexeme} eq ';'))
+    {
+        _throw("Unexpected token '$trailing->{lexeme}' in shaders directive", _location($trailing));
+    }
+    if ($version !~ /\A1(?:\.(?:0|[1-9][0-9]*)){0,2}\z/) {
+        _throw("The shaders version '$version' must be a 1.x version (1, 1.0, or 1.0.353)", _location($first));
+    }
+    $ast->{shaders} = $version;
+    $self->match(';');
+}
+
 sub parse_program {
     my ($self) = @_;
     my $ast = {
         kind     => 'DslProgram',
         search   => [],
+        shaders  => undef,
         bindings => [],
         chains   => [],
         render   => undef,
         loc      => _location($self->peek),
     };
+    $self->parse_shaders_directive($ast) if $self->is_shaders_directive_start;
     if ($self->match('search')) {
         while (1) {
             push @{ $ast->{search} }, $self->search_namespace->{lexeme};
@@ -346,6 +398,10 @@ sub parse_program {
     }
     while (!$self->at_end) {
         next if $self->match(';');
+        if ($self->is_shaders_directive_start) {
+            $self->parse_shaders_directive($ast);
+            next;
+        }
         if ($self->match('let')) {
             my $binding = $self->parse_binding($self->previous);
             # Upstream 9cc041d0: statement order matters. A let's planIndex is the
@@ -992,7 +1048,13 @@ sub _compile_inline_chain {
 
 sub _resolve_args {
     my ($args, $bindings) = @_;
-    return [map { { %$_, value => _evaluate_value($_->{value}, $bindings) } } @$args];
+    return [map {
+        my $raw = $_->{value};
+        my $val = _evaluate_value($raw, $bindings);
+        my $is_str = (!ref $val && defined $val && !looks_like_number($val)) ? 1
+            : (!ref $raw && defined $raw && !looks_like_number($raw)) ? 1 : 0;
+        +{ %$_, value => $val, raw_is_string => $is_str }
+    } @$args];
 }
 
 sub _merge_partial {
@@ -1049,13 +1111,14 @@ sub _surface_marker {
 # ALIAS_EOL_DATE (shaders/src/lang/paramAliases.js).
 my $ALIAS_EOL_DATE = '2027-06-01';
 
-sub _normalize_effect {
-    my ($effect_id, $spec, $args) = @_;
+sub _normalize_effect_detailed {
+    my ($effect_id, $spec, $args, $seen_ids) = @_;
     my $param_specs = $spec->{params};
     my $param_names = $spec->{paramOrder};
     my $aliases = $spec->{paramAliases};
     my $named = (@$args && defined $args->[0]{name}) ? 1 : 0;
     my (%params, %surfaces, %provided, %canonical_supplied, %alias_warned);
+    my $element_id;
     if ($named) {
         for my $arg (@$args) {
             next if !defined $arg->{name} || _is_unsupported_input($arg->{value});
@@ -1068,6 +1131,18 @@ sub _normalize_effect {
               $named                 ? $arg->{name}
             : $index < @$param_names ? $param_names->[$index]
             :                          undef;
+        if ($named && defined $supplied && $supplied eq '_id') {
+            my $val = $arg->{value};
+            if (!defined $val || ref $val || $val eq '' || $arg->{raw_is_string} == 0) {
+                _throw('Parameter "_id" must be a non-empty string', $arg->{loc});
+            }
+            if ($seen_ids && $seen_ids->{$val}) {
+                _throw("Duplicate _id \"$val\" in program", $arg->{loc});
+            }
+            $seen_ids->{$val} = 1 if $seen_ids;
+            $element_id = $val;
+            next;
+        }
         # Deprecated aliases resolve exactly as upstream's resolveParamAliases:
         # an alias present without its canonical name migrates the value; with
         # both present the canonical name wins; the alias is always consumed.
@@ -1104,7 +1179,27 @@ sub _normalize_effect {
         my $marker = _surface_marker($pspec->{default}, $name, undef);
         $surfaces{$name} = $marker if defined $marker;
     }
-    return (\%params, \%surfaces);
+    return (\%params, \%surfaces, \%provided, $element_id);
+}
+
+sub _normalize_effect {
+    my ($effect_id, $spec, $args) = @_;
+    my ($params, $surfaces) = _normalize_effect_detailed($effect_id, $spec, $args, undef);
+    return ($params, $surfaces);
+}
+
+sub _first_unset_input {
+    my ($spec, $provided, $kinds) = @_;
+    my $param_specs = $spec->{params} || {};
+    my $order = $spec->{paramOrder} || [sort keys %$param_specs];
+    my %want = map { $_ => 1 } @$kinds;
+    for my $pname (@$order) {
+        my $pspec = $param_specs->{$pname};
+        next unless ref $pspec eq 'HASH' && defined $pspec->{type} && $want{$pspec->{type}};
+        next if $provided->{$pname};
+        return $pname;
+    }
+    return undef;
 }
 
 sub _volume_references {
@@ -1249,9 +1344,14 @@ sub _compile_chain {
         }
         my $spec = $effects->{$effect_id};
         my $domain = $spec->{domain} || 'image';
+        my $legacy_1x = ($_SCOPE && $_SCOPE->{legacy_1x}) ? 1 : 0;
+        my $inline_starter = 0;
+        my $received_image = $has_image;
+        my $received_volume = $has_volume;
         if ($domain eq 'volume-generator') {
             if ($index != 0 && !($spec->{iterated} && $has_volume)) {
-                _throw("Generator $effect_id must begin a chain", $call->{loc});
+                _throw("Generator $effect_id must begin a chain", $call->{loc}) if $legacy_1x;
+                $inline_starter = 1;
             }
             $starts_with_generator = 1 if $index == 0;
             $has_input  = 1;
@@ -1277,10 +1377,15 @@ sub _compile_chain {
             $open_loop = undef;
         }
         elsif ($spec->{kind} eq 'generator') {
-            _throw("Generator $effect_id must begin a chain", $call->{loc}) if $index != 0;
-            $starts_with_generator = 1;
-            $has_input             = 1;
-            $has_image             = 1;
+            if ($index != 0) {
+                _throw("Generator $effect_id must begin a chain", $call->{loc}) if $legacy_1x;
+                $inline_starter = 1;
+            }
+            else {
+                $starts_with_generator = 1;
+            }
+            $has_input = 1;
+            $has_image = 1;
         }
         elsif (!$has_image) {
             my $requires_input_tex = 0;
@@ -1295,7 +1400,19 @@ sub _compile_chain {
             $has_input = 1;
             $has_image = 1;
         }
-        my ($params, $surfaces) = _normalize_effect($effect_id, $spec, $args);
+        my ($params, $surfaces, $provided, $element_id) = _normalize_effect_detailed(
+            $effect_id, $spec, $args, ($_SCOPE ? $_SCOPE->{seen_ids} : undef),
+        );
+        if ($inline_starter) {
+            if ($received_image) {
+                my $target = _first_unset_input($spec, $provided, ['surface']);
+                $surfaces->{$target} = '@current' if defined $target;
+            }
+            elsif ($received_volume) {
+                my $target = _first_unset_input($spec, $provided, ['volume']);
+                $surfaces->{$target} = '@current' if defined $target;
+            }
+        }
         my %step = (
             kind      => 'effect',
             effect_id => $effect_id,
@@ -1303,6 +1420,8 @@ sub _compile_chain {
             surfaces  => $surfaces,
             loc       => $call->{loc},
         );
+        $step{element_id} = $element_id if defined $element_id;
+        $step{inline_starter} = 1 if $inline_starter;
         $step{inline_chains} = $inline_chains if @$inline_chains;
         push @steps, \%step;
     }
@@ -1327,7 +1446,14 @@ sub compile_dsl {
     # resolve lazily at first use; partials keep their call unresolved and
     # merge their arguments where they are called. One compile scope per
     # program (upstream's CompileScope).
-    local $_SCOPE = { search => $ast->{search}, effects => $effects, pending => undef, inline_count => 0 };
+    local $_SCOPE = {
+        search       => $ast->{search},
+        effects      => $effects,
+        pending      => undef,
+        inline_count => 0,
+        legacy_1x    => defined($ast->{shaders}) ? 1 : 0,
+        seen_ids     => {},
+    };
 
     my %bindings;
     my @all_bindings = @{ $ast->{bindings} };
@@ -1406,6 +1532,8 @@ sub compile_dsl {
 
     return {
         search         => [@{ $ast->{search} }],
+        shaders        => $ast->{shaders},
+        legacy_1x      => defined($ast->{shaders}) ? 1 : 0,
         chains         => \@chains,
         render_surface => $render_surface,
     };

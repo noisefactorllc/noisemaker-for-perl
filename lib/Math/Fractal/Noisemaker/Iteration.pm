@@ -9,9 +9,11 @@ use Scalar::Util ();
 
 our @EXPORT_OK = qw(
     compute_iteration_groups
+    cooperating_group_for
     group_owner_state_size
     is_particle_state_name
     iteration_delta_time
+    shared_global_texture
     wrap01
 );
 
@@ -26,6 +28,26 @@ sub is_particle_state_name {
     my ($name) = @_;
     return defined $name && !ref $name
         && $name =~ /\A(?:global_(?:xyz|vel|rgba|life_data)|global_.*_trail|global_[a-z]+_base_color)\z/ ? 1 : 0;
+}
+
+sub cooperating_group_for {
+    my ($definition, $tex_name) = @_;
+    return undef unless ref $definition eq 'HASH' && defined $tex_name && !ref $tex_name;
+    my $groups = $definition->{cooperatingGroups};
+    return undef unless ref $groups eq 'ARRAY';
+    for my $entry (@$groups) {
+        next unless ref $entry eq 'HASH' && ref $entry->{resources} eq 'HASH';
+        return $entry if exists $entry->{resources}{$tex_name};
+    }
+    return undef;
+}
+
+sub shared_global_texture {
+    my ($definition, $tex_name) = @_;
+    return 0 unless defined $tex_name && !ref $tex_name && $tex_name =~ /\Aglobal_/;
+    return 1 if defined cooperating_group_for($definition, $tex_name);
+    return 0 if ref $definition eq 'HASH' && ref $definition->{cooperatingGroups} eq 'ARRAY';
+    return (is_particle_state_name($tex_name) || $tex_name eq 'global_accum' || $tex_name =~ /\Aglobal_mesh0_/) ? 1 : 0;
 }
 
 sub _definition {

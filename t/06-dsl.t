@@ -177,9 +177,9 @@ my $typed_effects = {
 }
 
 like(
-    err_str(sub { compile_dsl("search synth3d\nnoise3d().shape3d().write(o0)", $typed_effects) }),
+    err_str(sub { compile_dsl("search synth3d\nshaders 1\nnoise3d().shape3d().write(o0)", $typed_effects) }),
     qr/Generator synth3d\/shape3d must begin a chain/,
-    'compile: ordinary volume generator cannot consume an upstream volume',
+    'compile: ordinary volume generator cannot consume an upstream volume under shaders 1',
 );
 like(
     err_str(sub { compile_dsl("search synth, filter3d\nsolid().palette3d().write(o0)", $typed_effects) }),

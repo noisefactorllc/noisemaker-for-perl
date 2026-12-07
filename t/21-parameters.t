@@ -17,7 +17,7 @@ for my $case (
     ['unknown enum', { type => 'not_a_noise_type' }, qr/Invalid parameter.*type.*synth\/noise.*choice/],
     ['bad number', { scaleX => 'banana' }, qr/Invalid parameter.*scaleX.*finite number/],
     ['infinity', { scaleX => 'Inf' }, qr/Invalid parameter.*scaleX.*finite number/],
-    ['fractional integer', { octaves => 1.5 }, qr/Invalid parameter.*octaves.*integer/],
+    ['non-finite integer', { octaves => 'Inf' }, qr/Invalid parameter.*octaves.*integer/],
     ['bad boolean', { ridges => 'sometimes' }, qr/Invalid parameter.*ridges.*boolean/],
 ) {
     my @warnings;

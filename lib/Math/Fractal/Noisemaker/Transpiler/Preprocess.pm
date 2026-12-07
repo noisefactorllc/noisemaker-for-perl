@@ -16,7 +16,164 @@ use strict;
 use warnings;
 use Exporter 'import';
 
-our @EXPORT_OK = qw(normalize);
+our @EXPORT_OK = qw(normalize expand_includes);
+
+my $SHARED_HASH_GLSL = <<'GLSL';
+// Bit-exact 32-bit unsigned integer hash, random, and lattice helpers (GLSL ES 3.00).
+// Shared module shared/hash.glsl. Contains no version directive.
+
+uint nm_hash_u32(uint u) {
+    uint state = u * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+uint nm_hash_uvec2(uvec2 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y));
+}
+
+uint nm_hash_uvec3(uvec3 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z)));
+}
+
+uint nm_hash_uvec4(uvec4 v) {
+    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z ^ nm_hash_u32(v.w))));
+}
+
+uvec3 nm_pcg3d(uvec3 v) {
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return v;
+}
+
+float nm_hash_to_unorm(uint h) {
+    return float(h >> 8u) * (1.0 / 16777216.0);
+}
+
+uint nm_seed_u32(int seed) {
+    return uint(seed);
+}
+
+uint nm_rand_u32(uint seed, uint index) {
+    return nm_hash_uvec2(uvec2(seed, index));
+}
+
+float nm_rand_f32(uint seed, uint index) {
+    return nm_hash_to_unorm(nm_rand_u32(seed, index));
+}
+
+int nm_lattice_i32(float x) {
+    return int(floor(x));
+}
+
+ivec2 nm_lattice_ivec2(vec2 p) {
+    return ivec2(floor(p));
+}
+
+ivec3 nm_lattice_ivec3(vec3 p) {
+    return ivec3(floor(p));
+}
+
+uint nm_cell_hash2(ivec2 cell, uint seed) {
+    return nm_hash_uvec3(uvec3(uint(cell.x), uint(cell.y), seed));
+}
+
+uint nm_cell_hash3(ivec3 cell, uint seed) {
+    return nm_hash_uvec4(uvec4(uint(cell.x), uint(cell.y), uint(cell.z), seed));
+}
+GLSL
+
+my %BUILTIN_INCLUDES = (
+    'shared/hash.glsl' => $SHARED_HASH_GLSL,
+);
+
+sub _normalize_include_path {
+    my ($raw_path) = @_;
+    if (!defined $raw_path || $raw_path eq '' || $raw_path =~ m{\A/} || index($raw_path, '\\') >= 0) {
+        die "Invalid #include path: '$raw_path'\n";
+    }
+    my @parts = split m{/}, $raw_path, -1;
+    for my $part (@parts) {
+        die "Invalid #include path: '$raw_path'\n"
+            if $part eq '' || $part eq '.' || $part eq '..';
+    }
+    if ($parts[0] ne 'shared' || @parts < 2 || $raw_path !~ /\.glsl\z/) {
+        die "Unsupported #include target: '$raw_path'\n";
+    }
+    return join('/', @parts);
+}
+
+sub _resolve_include {
+    my ($path, $includes) = @_;
+    if (ref $includes eq 'CODE') {
+        my $resolved = $includes->($path);
+        return $resolved if defined $resolved;
+    }
+    elsif (ref $includes eq 'HASH' && exists $includes->{$path}) {
+        return $includes->{$path};
+    }
+    return $BUILTIN_INCLUDES{$path};
+}
+
+sub expand_includes {
+    my ($source, $includes, $stack, $included) = @_;
+    $stack ||= [];
+    $included ||= {};
+    my @out;
+    my $in_block_comment = 0;
+    for my $line (split /\n/, $source, -1) {
+        my $active = '';
+        my $i = 0;
+        my $n = length($line);
+        while ($i < $n) {
+            my $two = substr($line, $i, 2);
+            if ($in_block_comment) {
+                if ($two eq '*/') {
+                    $in_block_comment = 0;
+                    $i += 2;
+                }
+                else {
+                    $i += 1;
+                }
+            }
+            elsif ($two eq '//') {
+                last;
+            }
+            elsif ($two eq '/*') {
+                $in_block_comment = 1;
+                $i += 2;
+            }
+            else {
+                $active .= substr($line, $i, 1);
+                $i += 1;
+            }
+        }
+        (my $stripped = $active) =~ s/\A\s+|\s+\z//g;
+        if ($stripped =~ /\A#\s*include(?:\z|[\s<"])/) {
+            die "Malformed #include directive: $stripped\n"
+                unless $stripped =~ /\A#\s*include\s+"([^"]+)"\s*\z/;
+            my $target = _normalize_include_path($1);
+            if (grep { $_ eq $target } @$stack) {
+                die "Cyclic #include detected: " . join(' -> ', @$stack, $target) . "\n";
+            }
+            next if $included->{$target};
+            my $resolved = _resolve_include($target, $includes);
+            die "Missing #include target: '$target'\n" unless defined $resolved;
+            $included->{$target} = 1;
+            push @out, expand_includes($resolved, $includes, [@$stack, $target], $included);
+        }
+        else {
+            push @out, $line;
+        }
+    }
+    return join("\n", @out);
+}
 
 # Remove block and line comments before preprocessing (a // comment trailing
 # a #define value would otherwise be captured into the macro).
@@ -167,8 +324,9 @@ sub _canonical_compatibility {
 }
 
 sub normalize {
-    my ($source, $runtime_defines, $canonical_key) = @_;
+    my ($source, $runtime_defines, $canonical_key, $includes) = @_;
     $runtime_defines = {} unless defined $runtime_defines;
+    $source = expand_includes($source, $includes);
     $source = _canonical_compatibility($source, $canonical_key);
     my $body = _preprocess(_strip_comments($source), $runtime_defines);
 
