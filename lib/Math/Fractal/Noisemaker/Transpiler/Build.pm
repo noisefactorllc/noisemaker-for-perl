@@ -22,7 +22,11 @@ use JSON::PP       ();
 use Exporter 'import';
 
 use Math::Fractal::Noisemaker::Transpiler::CDN qw(fetch_effect eligible_ids);
-use Math::Fractal::Noisemaker::Transpiler::Preprocess  qw(normalize);
+use Math::Fractal::Noisemaker::Transpiler::Preprocess qw(
+    normalize
+    expand_includes_with_deps
+    compute_include_digest
+);
 use Math::Fractal::Noisemaker::Transpiler::Parser      qw(parse);
 use Math::Fractal::Noisemaker::Transpiler::Codegen     qw(emit_perl);
 use Math::Fractal::Noisemaker::Transpiler::SharedEnums qw(%SHARED_ENUMS);
@@ -278,8 +282,15 @@ sub build {
                 die "missing GLSL for $eid:$p->{program}\n";
             }
             my $key = _key($eid, $p->{program});
-            (my $stripped = $glsl) =~ s/^\s+|\s+$//g;
-            my $h = Digest::SHA::sha256_hex(Encode::encode('UTF-8', $stripped));
+            my ($expanded, $include_deps) = expand_includes_with_deps($glsl);
+            my $h;
+            if (keys %$include_deps) {
+                $h = compute_include_digest($key, $glsl, $include_deps);
+            }
+            else {
+                (my $stripped = $expanded) =~ s/^\s+|\s+$//g;
+                $h = Digest::SHA::sha256_hex(Encode::encode('UTF-8', $stripped));
+            }
             if ($authored{$eid}) {
                 my $locked = $old->{hashes}{$key};
                 die "authored source hash is missing for $key\n" unless defined $locked;

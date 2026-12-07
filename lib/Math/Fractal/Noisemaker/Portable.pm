@@ -15,7 +15,7 @@ our @EXPORT_OK = qw(
 );
 
 use constant SUPPORTED_PORTABLE_FORMAT => 'noisemaker-portable-effect';
-our @SUPPORTED_PORTABLE_VERSIONS = (1, 2);
+our @SUPPORTED_PORTABLE_VERSIONS = (2);
 
 sub assert_supported_portable_definition {
     my ($definition, $effect_id) = @_;
@@ -45,7 +45,10 @@ sub normalize_passes {
     my ($passes) = @_;
     return [@$passes] if ref $passes eq 'ARRAY';
     if (ref $passes eq 'HASH') {
-        return [map { $passes->{$_} } sort keys %$passes];
+        return [map {
+            my $p = $passes->{$_};
+            ref $p eq 'HASH' && !defined $p->{name} ? { %$p, name => $_ } : $p;
+        } sort keys %$passes];
     }
     return [];
 }

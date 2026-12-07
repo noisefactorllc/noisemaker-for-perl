@@ -46,6 +46,7 @@ use Math::Fractal::Noisemaker::Automation qw(
     is_finite_number
     MAX_AUTOMATION_DEPTH
 );
+use Math::Fractal::Noisemaker::Legacy1x ();
 
 our @EXPORT_OK = qw(tokenize_dsl parse_dsl compile_dsl);
 
@@ -1112,7 +1113,7 @@ sub _surface_marker {
 my $ALIAS_EOL_DATE = '2028-06-01';
 
 sub _normalize_effect_detailed {
-    my ($effect_id, $spec, $args, $seen_ids) = @_;
+    my ($effect_id, $spec, $args, $seen_ids, $diagnostics) = @_;
     my $param_specs = $spec->{params};
     my $param_names = $spec->{paramOrder};
     my $aliases = $spec->{paramAliases};
@@ -1133,11 +1134,18 @@ sub _normalize_effect_detailed {
             :                          undef;
         if ($named && defined $supplied && $supplied eq '_id') {
             my $val = $arg->{value};
-            if (!defined $val || ref $val || $val eq '' || $arg->{raw_is_string} == 0) {
-                _throw('Parameter "_id" must be a non-empty string', $arg->{loc});
+            if (!defined $val || ref $val || $val eq '' || $arg->{raw_is_string} == 0
+                || $val !~ /\A[A-Za-z][A-Za-z0-9_]*\z/) {
+                _throw("S001: Parameter \"_id\" must match ^[A-Za-z][A-Za-z0-9_]*\$", $arg->{loc});
             }
             if ($seen_ids && $seen_ids->{$val}) {
-                _throw("Duplicate _id \"$val\" in program", $arg->{loc});
+                push @$diagnostics, {
+                    code     => 'S010',
+                    severity => 'warning',
+                    message  => "Duplicate _id \"$val\" in program; using positional state key",
+                    loc      => $arg->{loc},
+                } if ref $diagnostics eq 'ARRAY';
+                next;
             }
             $seen_ids->{$val} = 1 if $seen_ids;
             $element_id = $val;
@@ -1405,7 +1413,9 @@ sub _compile_chain {
             $has_image = 1;
         }
         my ($params, $surfaces, $provided, $element_id) = _normalize_effect_detailed(
-            $effect_id, $spec, $args, ($_SCOPE ? $_SCOPE->{seen_ids} : undef),
+            $effect_id, $spec, $args,
+            ($_SCOPE ? $_SCOPE->{seen_ids} : undef),
+            ($_SCOPE ? $_SCOPE->{diagnostics} : undef),
         );
         my $inline_surface_target;
         if ($inline_starter) {
@@ -1453,6 +1463,29 @@ sub compile_dsl {
     my $ast = parse_dsl($source, $options);
     _throw('Missing required search directive', $ast->{loc}) if !@{ $ast->{search} };
 
+    my $active_effects = $effects;
+    my $shaders_edition;
+    if (defined $ast->{shaders}) {
+        my %resolve_opt;
+        $resolve_opt{provider} = $options->{legacy_shaders_provider}
+            if exists $options->{legacy_shaders_provider};
+        my $edition = Math::Fractal::Noisemaker::Legacy1x::resolve($ast->{shaders}, %resolve_opt);
+        if (!$edition) {
+            _throw(
+                "Legacy 1.x shader edition '$ast->{shaders}' is unavailable; supply a bundled or custom 1.x provider",
+                $ast->{loc},
+            );
+        }
+        $active_effects = $edition->{effects};
+        $shaders_edition = {
+            requested_version      => $edition->{requested_version},
+            resolved_version       => $edition->{resolved_version},
+            revision               => $edition->{revision},
+            source_manifest_digest => $edition->{source_manifest_digest},
+            precision              => $edition->{precision},
+        };
+    }
+
     # Statement-order lets: each chain sees only the lets declared at or
     # before its own index (upstream compiler.js declareThrough); a later let
     # of the same name reassigns it for later statements only. Value bindings
@@ -1461,11 +1494,12 @@ sub compile_dsl {
     # program (upstream's CompileScope).
     local $_SCOPE = {
         search       => $ast->{search},
-        effects      => $effects,
+        effects      => $active_effects,
         pending      => undef,
         inline_count => 0,
         legacy_1x    => defined($ast->{shaders}) ? 1 : 0,
         seen_ids     => {},
+        diagnostics  => [],
     };
 
     my %bindings;
@@ -1484,7 +1518,7 @@ sub compile_dsl {
         if (defined $bound) {
             return ($bound->{kind} eq 'partial' || $bound->{kind} eq 'alias') ? $bound : undef;
         }
-        return defined _resolve_effect($expr->{name}, $ast->{search}, $effects)
+        return defined _resolve_effect($expr->{name}, $ast->{search}, $active_effects)
             ? { kind => 'alias', name => $expr->{name} } : undef;
     };
 
@@ -1508,7 +1542,7 @@ sub compile_dsl {
         if (ref $value eq 'HASH' && ($value->{kind} // '') eq 'identifier'
             && index($value->{name}, '.') < 0
             && !exists $bindings{ $value->{name} }
-            && !defined _resolve_effect($value->{name}, $ast->{search}, $effects)) {
+            && !defined _resolve_effect($value->{name}, $ast->{search}, $active_effects)) {
             _throw("Variable used before assignment: '$value->{name}'", $value->{loc});
         }
         $bindings{ $binding->{name} } = { kind => 'value', expr => $value, resolved => 0, value => undef };
@@ -1526,7 +1560,7 @@ sub compile_dsl {
     for my $chain_index (0 .. $#{ $ast->{chains} }) {
         $declare_through->($chain_index);
         $_PENDING_NAMES = { map { $_->{name} => 1 } @all_bindings[ $next_binding .. $#all_bindings ] };
-        push @chains, _compile_chain($ast->{chains}[$chain_index], \%bindings, $ast->{search}, $effects);
+        push @chains, _compile_chain($ast->{chains}[$chain_index], \%bindings, $ast->{search}, $active_effects);
     }
     $_PENDING_NAMES = undef;
     $declare_through->(1e9);
@@ -1543,13 +1577,16 @@ sub compile_dsl {
         _throw('No render surface specified and no write() found - add render(oN) or write(oN)', $ast->{loc});
     }
 
-    return {
+    my $plan = {
         search         => [@{ $ast->{search} }],
         shaders        => $ast->{shaders},
         legacy_1x      => defined($ast->{shaders}) ? 1 : 0,
         chains         => \@chains,
         render_surface => $render_surface,
+        diagnostics    => [@{ $_SCOPE->{diagnostics} }],
     };
+    $plan->{shaders_edition} = $shaders_edition if defined $shaders_edition;
+    return $plan;
 }
 
 # ---- diagnostic error object ----

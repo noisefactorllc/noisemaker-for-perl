@@ -14,84 +14,40 @@ package Math::Fractal::Noisemaker::Transpiler::Preprocess;
 
 use strict;
 use warnings;
+use Digest::SHA ();
+use Encode ();
 use Exporter 'import';
+use File::Basename ();
+use File::Spec ();
 
-our @EXPORT_OK = qw(normalize expand_includes);
+our @EXPORT_OK = qw(normalize expand_includes expand_includes_with_deps compute_include_digest);
 
-my $SHARED_HASH_GLSL = <<'GLSL';
-// Bit-exact 32-bit unsigned integer hash, random, and lattice helpers (GLSL ES 3.00).
-// Shared module shared/hash.glsl. Contains no version directive.
-
-uint nm_hash_u32(uint u) {
-    uint state = u * 747796405u + 2891336453u;
-    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-    return (word >> 22u) ^ word;
+sub _shared_shader_path {
+    my ($rel) = @_;
+    return File::Spec->catfile(File::Basename::dirname(__FILE__), '..', 'shaders', split m{/}, $rel);
 }
 
-uint nm_hash_uvec2(uvec2 v) {
-    return nm_hash_u32(v.x ^ nm_hash_u32(v.y));
+sub _read_shared_file {
+    my ($path, $roots) = @_;
+    my @candidates;
+    if (ref $roots eq 'ARRAY') {
+        for my $root (@$roots) {
+            next unless defined $root && $root ne '';
+            push @candidates, File::Spec->catfile($root, 'shaders', split m{/}, $path);
+            push @candidates, File::Spec->catfile($root, split m{/}, $path);
+        }
+    }
+    push @candidates, _shared_shader_path($path);
+    for my $cand (@candidates) {
+        next unless -f $cand;
+        open my $fh, '<:raw', $cand or next;
+        local $/;
+        my $raw = <$fh>;
+        close $fh;
+        return Encode::decode('UTF-8', $raw);
+    }
+    return undef;
 }
-
-uint nm_hash_uvec3(uvec3 v) {
-    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z)));
-}
-
-uint nm_hash_uvec4(uvec4 v) {
-    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z ^ nm_hash_u32(v.w))));
-}
-
-uvec3 nm_pcg3d(uvec3 v) {
-    v = v * 1664525u + 1013904223u;
-    v.x += v.y * v.z;
-    v.y += v.z * v.x;
-    v.z += v.x * v.y;
-    v ^= v >> 16u;
-    v.x += v.y * v.z;
-    v.y += v.z * v.x;
-    v.z += v.x * v.y;
-    return v;
-}
-
-float nm_hash_to_unorm(uint h) {
-    return float(h >> 8u) * (1.0 / 16777216.0);
-}
-
-uint nm_seed_u32(int seed) {
-    return uint(seed);
-}
-
-uint nm_rand_u32(uint seed, uint index) {
-    return nm_hash_uvec2(uvec2(seed, index));
-}
-
-float nm_rand_f32(uint seed, uint index) {
-    return nm_hash_to_unorm(nm_rand_u32(seed, index));
-}
-
-int nm_lattice_i32(float x) {
-    return int(floor(x));
-}
-
-ivec2 nm_lattice_ivec2(vec2 p) {
-    return ivec2(floor(p));
-}
-
-ivec3 nm_lattice_ivec3(vec3 p) {
-    return ivec3(floor(p));
-}
-
-uint nm_cell_hash2(ivec2 cell, uint seed) {
-    return nm_hash_uvec3(uvec3(uint(cell.x), uint(cell.y), seed));
-}
-
-uint nm_cell_hash3(ivec3 cell, uint seed) {
-    return nm_hash_uvec4(uvec4(uint(cell.x), uint(cell.y), uint(cell.z), seed));
-}
-GLSL
-
-my %BUILTIN_INCLUDES = (
-    'shared/hash.glsl' => $SHARED_HASH_GLSL,
-);
 
 sub _normalize_include_path {
     my ($raw_path) = @_;
@@ -110,7 +66,7 @@ sub _normalize_include_path {
 }
 
 sub _resolve_include {
-    my ($path, $includes) = @_;
+    my ($path, $includes, $roots) = @_;
     if (ref $includes eq 'CODE') {
         my $resolved = $includes->($path);
         return $resolved if defined $resolved;
@@ -118,17 +74,75 @@ sub _resolve_include {
     elsif (ref $includes eq 'HASH' && exists $includes->{$path}) {
         return $includes->{$path};
     }
-    return $BUILTIN_INCLUDES{$path};
+    return _read_shared_file($path, $roots);
 }
 
-sub expand_includes {
-    my ($source, $includes, $stack, $included) = @_;
-    $stack ||= [];
-    $included ||= {};
-    my @out;
-    my $in_block_comment = 0;
+sub _assert_no_version_in_header {
+    my ($source, $target) = @_;
+    my $in_block = 0;
     for my $line (split /\n/, $source, -1) {
         my $active = '';
+        my $i = 0;
+        my $n = length($line);
+        while ($i < $n) {
+            my $two = substr($line, $i, 2);
+            if ($in_block) {
+                if ($two eq '*/') { $in_block = 0; $i += 2; }
+                else { $i += 1; }
+            }
+            elsif ($two eq '//') { last; }
+            elsif ($two eq '/*') { $in_block = 1; $i += 2; }
+            else { $active .= substr($line, $i, 1); $i += 1; }
+        }
+        if ($active =~ /\A[ \t]*#\s*version\b/) {
+            die "Included shader '$target' must not contain a #version directive\n";
+        }
+    }
+}
+
+sub compute_include_digest {
+    my ($key, $entry_source, $deps) = @_;
+    my $sha = Digest::SHA->new(256);
+    $sha->add("nm-include-v1\0");
+    $sha->add(Encode::encode('UTF-8', "$key\0"));
+    my $entry_bytes = Encode::encode('UTF-8', $entry_source);
+    $sha->add(length($entry_bytes) . "\0", $entry_bytes, "\0");
+    for my $dep_path (sort keys %{ $deps || {} }) {
+        my $dep_bytes = Encode::encode('UTF-8', $deps->{$dep_path});
+        $sha->add(Encode::encode('UTF-8', "$dep_path\0"), length($dep_bytes) . "\0", $dep_bytes, "\0");
+    }
+    return $sha->hexdigest;
+}
+
+sub expand_includes_with_deps {
+    my ($source, $includes, $roots, $stack, $included, $deps) = @_;
+    $stack ||= [];
+    $included ||= {};
+    $deps ||= {};
+    my @out;
+    my $in_block_comment = 0;
+    for my $raw_line (split /\n/, $source, -1) {
+        (my $line = $raw_line) =~ s/\r\z//;
+        if (!$in_block_comment && $line =~ /\A[ \t]*#\s*include(?:\z|[\s<"])/) {
+            if ($line !~ /\A[ \t]*#\s*include[ \t]+"([^"]+)"[ \t]*\z/) {
+                die "Malformed #include directive: $line\n";
+            }
+            my $target = _normalize_include_path($1);
+            if (grep { $_ eq $target } @$stack) {
+                die "Cyclic #include detected: " . join(' -> ', @$stack, $target) . "\n";
+            }
+            if ($included->{$target}) {
+                die "duplicate-include: '#include \"$target\"' included more than once\n";
+            }
+            my $resolved = _resolve_include($target, $includes, $roots);
+            die "Missing #include target: '$target'\n" unless defined $resolved;
+            _assert_no_version_in_header($resolved, $target);
+            $included->{$target} = 1;
+            $deps->{$target} = $resolved;
+            my ($nested) = expand_includes_with_deps($resolved, $includes, $roots, [@$stack, $target], $included, $deps);
+            push @out, $nested;
+            next;
+        }
         my $i = 0;
         my $n = length($line);
         while ($i < $n) {
@@ -150,29 +164,18 @@ sub expand_includes {
                 $i += 2;
             }
             else {
-                $active .= substr($line, $i, 1);
                 $i += 1;
             }
         }
-        (my $stripped = $active) =~ s/\A\s+|\s+\z//g;
-        if ($stripped =~ /\A#\s*include(?:\z|[\s<"])/) {
-            die "Malformed #include directive: $stripped\n"
-                unless $stripped =~ /\A#\s*include\s+"([^"]+)"\s*\z/;
-            my $target = _normalize_include_path($1);
-            if (grep { $_ eq $target } @$stack) {
-                die "Cyclic #include detected: " . join(' -> ', @$stack, $target) . "\n";
-            }
-            next if $included->{$target};
-            my $resolved = _resolve_include($target, $includes);
-            die "Missing #include target: '$target'\n" unless defined $resolved;
-            $included->{$target} = 1;
-            push @out, expand_includes($resolved, $includes, [@$stack, $target], $included);
-        }
-        else {
-            push @out, $line;
-        }
+        push @out, $raw_line;
     }
-    return join("\n", @out);
+    return (join("\n", @out), $deps);
+}
+
+sub expand_includes {
+    my ($source, $includes, $roots) = @_;
+    my ($expanded) = expand_includes_with_deps($source, $includes, $roots);
+    return $expanded;
 }
 
 # Remove block and line comments before preprocessing (a // comment trailing
@@ -324,9 +327,9 @@ sub _canonical_compatibility {
 }
 
 sub normalize {
-    my ($source, $runtime_defines, $canonical_key, $includes) = @_;
+    my ($source, $runtime_defines, $canonical_key, $includes, $roots) = @_;
     $runtime_defines = {} unless defined $runtime_defines;
-    $source = expand_includes($source, $includes);
+    $source = expand_includes($source, $includes, $roots);
     $source = _canonical_compatibility($source, $canonical_key);
     my $body = _preprocess(_strip_comments($source), $runtime_defines);
 

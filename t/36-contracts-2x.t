@@ -7,9 +7,14 @@ use lib "$FindBin::Bin/../lib";
 use Math::Fractal::Noisemaker::UintMath qw(
     u32 pcg3d float_bits_to_uint
 );
-use Math::Fractal::Noisemaker::Transpiler::Preprocess qw(normalize);
+use Math::Fractal::Noisemaker::Transpiler::Preprocess qw(
+    normalize
+    expand_includes_with_deps
+    compute_include_digest
+);
 use Math::Fractal::Noisemaker::DSL qw(compile_dsl);
 use Math::Fractal::Noisemaker::Iteration qw(compute_iteration_groups);
+use Math::Fractal::Noisemaker::Legacy1x ();
 use Math::Fractal::Noisemaker::Renderer qw(render_effect render_dsl meta);
 use Math::Fractal::Noisemaker::Surface;
 
@@ -150,7 +155,6 @@ precision highp float;
 // #include "shared/missing_line.glsl"
 /* #include "shared/missing_block.glsl" */
 #include "shared/hash.glsl"
-#include "shared/hash.glsl"
 out vec4 fragColor;
 void main() {
     uint h = nm_hash_u32(42u);
@@ -159,10 +163,27 @@ void main() {
 GLSL
 
     my $norm = normalize($src);
-    like($norm->{source}, qr/uint nm_hash_u32\(uint u\)/, 'shared/hash.glsl expanded');
+    like($norm->{source}, qr/uint nm_hash_u32\(uint u\)/, 'shared/hash.glsl expanded from tracked file');
     my $count = () = $norm->{source} =~ /uint nm_hash_u32\(uint u\)/g;
-    is($count, 1, 'duplicate #include deduplicated');
+    is($count, 1, 'shared/hash.glsl expanded once');
     unlike($norm->{source}, qr/#include\s+"shared\/hash\.glsl"/, '#include directive removed');
+
+    # Tracked shared/hash.glsl file exists on disk.
+    my $hash_path = "$FindBin::Bin/../lib/Math/Fractal/Noisemaker/shaders/shared/hash.glsl";
+    ok(-f $hash_path, 'shared/hash.glsl is a real tracked file');
+
+    # nm-include-v1 digest changes when dependency bytes change.
+    my ($exp1, $deps1) = expand_includes_with_deps($src);
+    ok(exists $deps1->{'shared/hash.glsl'}, 'include dependency recorded');
+    my $dig1 = compute_include_digest('test/effect:main', $src, $deps1);
+    my ($exp2, $deps2) = expand_includes_with_deps($src, { 'shared/hash.glsl' => "// modified\nfloat f() { return 1.0; }\n" });
+    my $dig2 = compute_include_digest('test/effect:main', $src, $deps2);
+    isnt($dig1, $dig2, 'nm-include-v1 digest tracks dependency source bytes');
+
+    # Duplicate #include fails with duplicate-include.
+    my $dup_ok = eval { normalize("#include \"shared/hash.glsl\"\n#include \"shared/hash.glsl\"\nvoid main() {}\n"); 1 };
+    ok(!$dup_ok, 'duplicate #include refused');
+    like($@, qr/duplicate-include/, 'duplicate #include error mentions duplicate-include');
 
     for my $bad (
         "#include \"shared/nonexistent.glsl\"\nvoid main() {}\n",
@@ -170,10 +191,18 @@ GLSL
         "#include \"other/hash.glsl\"\nvoid main() {}\n",
         "#include <shared/hash.glsl>\nvoid main() {}\n",
         "#include \"shared/hash.glsl\" extra\nvoid main() {}\n",
+        "#include \"shared/hash.glsl\" // trailing comment\nvoid main() {}\n",
+        "#include \"shared/hash.glsl\" /* trailing block */\nvoid main() {}\n",
     ) {
         my $ok = eval { normalize($bad); 1 };
         ok(!$ok, "refused invalid #include: $bad");
     }
+
+    my $bad_ver_ok = eval {
+        normalize("#include \"shared/ver.glsl\"\nvoid main() {}\n", {}, undef, { 'shared/ver.glsl' => "#version 300 es\nfloat x;\n" });
+        1;
+    };
+    ok(!$bad_ver_ok, 'refused #version directive inside included header');
 
     my $cyclic = {
         'shared/a.glsl' => "#include \"shared/b.glsl\"\n",
@@ -223,15 +252,92 @@ subtest 'discrete int rounding, 2^24 refusal, and round-before-clamp' => sub {
     ok(!$ok_big, 'seed >= 2^24 refused');
 };
 
-# ---- shaders pragma at all 3 precisions ----
+# ---- shaders pragma at all 3 precisions with isolated immutable 1.x editions ----
 
-subtest 'shaders pragma at all 3 precisions and errors' => sub {
+subtest 'shaders pragma at all 3 precisions and immutable editions' => sub {
     my $effects = meta()->{effects};
+
+    # Static check: Legacy1x.pm must never reference rolling bundle/.
+    open my $lfh, '<:raw', "$FindBin::Bin/../lib/Math/Fractal/Noisemaker/Legacy1x.pm" or die $!;
+    local $/;
+    my $legacy_src = <$lfh>;
+    close $lfh;
+    unlike($legacy_src, qr{['"/]bundle['"/]}, 'Legacy1x.pm does not reference rolling bundle/');
+
+    my %expected_releases = (
+        '1'       => ['major', '1.5.48',  '8fe30fe6729f520fbb06951d0df7c2b86c2583c2'],
+        '1.0'     => ['minor', '1.0.359', 'bd38cd7f91caab0914711022da72b24526640a16'],
+        '1.0.353' => ['patch', '1.0.353', '7c1ec2270057f89981b336aebad505fad351bc63'],
+    );
+    my %editions;
     for my $ver ('1', '1.0', '1.0.353') {
-        my $plan = compile_dsl("search synth\nshaders $ver\nsolid().write(o0)\nrender(o0)", $effects);
+        my ($prec, $exp_ver, $exp_rev) = @{ $expected_releases{$ver} };
+        my $ed = Math::Fractal::Noisemaker::Legacy1x::resolve($ver);
+        ok(defined $ed, "bundled 1.x edition resolves for $ver");
+        is($ed->{resolved_version}, $exp_ver, "resolved version for $ver");
+        is($ed->{revision}, $exp_rev, "revision for $ver");
+        like($ed->{source_manifest_digest}, qr/\A[0-9a-f]{64}\z/, "source manifest digest for $ver");
+        isnt($ed->{effects}{'synth/noise'}, $effects->{'synth/noise'}, "1.x edition isolated from 2.x effects ($ver)");
+        $editions{$ver} = $ed;
+
+        my $src = "search synth\nshaders $ver\nnoise(seed: 7).write(o0)\nrender(o0)";
+        my $plan = compile_dsl($src, $effects);
         is($plan->{shaders}, $ver, "shaders $ver preserved");
         ok($plan->{legacy_1x}, "legacy_1x true for $ver");
+        is($plan->{shaders_edition}{precision}, $prec, "precision for $ver");
+        is($plan->{shaders_edition}{resolved_version}, $exp_ver, "plan resolved_version for $ver");
+
+        my $rendered = render_dsl($src, width => 6, height => 6);
+        my @bytes = unpack 'C*', $rendered->to_rgba8;
+        is(scalar(@bytes), 6 * 6 * 4, "1.x render dimensions for $ver");
+        my %uniq = map { $_ => 1 } @bytes;
+        ok(scalar(keys %uniq) > 4, "non-trivial 1.x noise render for $ver");
     }
+
+    # Distinct revisions, digests, definitions, and kernels across all 3 bundled editions.
+    my %revs = map { $_->{revision} => 1 } values %editions;
+    my %digs = map { $_->{source_manifest_digest} => 1 } values %editions;
+    my %land_k = map { $_->{kernel_files}{'render/renderLandscape3d:landscape'} => 1 } values %editions;
+    is(scalar(keys %revs), 3, '3 distinct revisions');
+    is(scalar(keys %digs), 3, '3 distinct source manifest digests');
+    is(scalar(keys %land_k), 3, '3 distinct renderLandscape3d kernels');
+    isnt(
+        $editions{'1.0'}{kernel_files}{'synth3d/heightmap3d:precompute'},
+        $editions{'1.0.353'}{kernel_files}{'synth3d/heightmap3d:precompute'},
+        'heightmap3d kernel differs between 1.0 and 1.0.353',
+    );
+    is(
+        $editions{'1.0'}{effects}{'render/render3d'}{passes}[0]{inputs}{analyticalGeo},
+        'inputGeo',
+        'render3d has analyticalGeo in 1.0 (1.0.359)',
+    );
+    ok(
+        !defined $editions{'1'}{effects}{'render/render3d'}{passes}[0]{inputs}{analyticalGeo},
+        'render3d omits analyticalGeo in 1 (1.5.48)',
+    );
+
+    # Real RGBA pixel differentiation: non-square 16x8 heightmap3d + renderLandscape3d.
+    my $terrain_10 = render_dsl(
+        "search synth, synth3d, render\nshaders 1.0\nnoise(seed: 3).write(o0)\n"
+      . "heightmap3d(heightTex: read(o0), tex: read(o0), volumeSize: x16).renderLandscape3d(zoom: 1.4).write(o1)\nrender(o1)",
+        width => 16, height => 8,
+    )->to_rgba8;
+    my $terrain_10353 = render_dsl(
+        "search synth, synth3d, render\nshaders 1.0.353\nnoise(seed: 3).write(o0)\n"
+      . "heightmap3d(heightTex: read(o0), tex: read(o0), volumeSize: x16).renderLandscape3d(zoom: 1.4).write(o1)\nrender(o1)",
+        width => 16, height => 8,
+    )->to_rgba8;
+    is(length($terrain_10), 16 * 8 * 4, '1.0 terrain rgba length');
+    is(length($terrain_10353), 16 * 8 * 4, '1.0.353 terrain rgba length');
+    isnt($terrain_10, $terrain_10353, 'shaders 1.0 (1.0.359) and 1.0.353 render distinct 16x8 landscape pixels');
+
+    # Fail closed on missing/disabled provider or unknown version.
+    ok(!eval { compile_dsl("search synth\nshaders 1\nsolid().write(o0)\nrender(o0)", $effects, { legacy_shaders_provider => undef }); 1 },
+        'disabled 1.x provider fails closed in compile_dsl');
+    ok(!eval { compile_dsl("search synth\nshaders 1.99.999\nsolid().write(o0)\nrender(o0)", $effects); 1 },
+        'unknown 1.x version fails closed in compile_dsl');
+    ok(!eval { render_dsl("search synth\nshaders 1\nsolid().write(o0)\nrender(o0)", width => 4, height => 4, legacy_shaders_provider => undef); 1 },
+        'disabled 1.x provider fails closed in render_dsl');
 
     my $plan_2x = compile_dsl("search synth\nsolid().write(o0)\nrender(o0)", $effects);
     ok(!defined $plan_2x->{shaders}, '2.x program has undef shaders');
@@ -263,9 +369,9 @@ subtest 'shaders pragma at all 3 precisions and errors' => sub {
     is($plan_call->{chains}[0]{steps}[0]{effect_id}, 'synth/shaders', 'shaders() resolves as effect');
 };
 
-# ---- _id: state keying, duplicate refusal, and Renderer state API ----
+# ---- _id: grammar, S010 duplicate warning, dot-form keys, invocation-local host ----
 
-subtest '_id: state keying and duplicate rejection' => sub {
+subtest '_id: grammar, S010 duplicate warning, dot-form keys, invocation-local host' => sub {
     my $effects = meta()->{effects};
     my $plan = compile_dsl(
         "search synth, filter\nnoise(_id: \"src1\", seed: 1).invert(_id: \"inv1\").write(o0)\nrender(o0)",
@@ -276,7 +382,7 @@ subtest '_id: state keying and duplicate rejection' => sub {
     is($steps->[1]{element_id}, 'inv1', 'element_id on second step');
 
     my $renderer = Math::Fractal::Noisemaker::Renderer->new;
-    is(Math::Fractal::Noisemaker::Renderer->key_of($steps->[0], 0), 'id_src1@synth/noise', 'key_of with _id');
+    is(Math::Fractal::Noisemaker::Renderer->key_of($steps->[0], 0), 'id_src1@synth.noise', 'key_of uses dot form');
     my $unkeyed = { kind => 'effect', effect_id => 'synth/noise' };
     is(Math::Fractal::Noisemaker::Renderer->key_of($unkeyed, 3), 'node_3', 'key_of without _id');
 
@@ -284,19 +390,31 @@ subtest '_id: state keying and duplicate rejection' => sub {
     my $old_keys = $renderer->state_keys_of($unkeyed, 0, $spec);
     my $new_keys = $renderer->state_keys_of({ kind => 'effect', effect_id => 'synth/cellularAutomata', element_id => 'caA' }, 0, $spec);
     is_deeply($old_keys, { global_ca_state => 'node_0_global_ca_state' }, 'state_keys_of unkeyed');
-    is_deeply($new_keys, { global_ca_state => 'id_caA@synth/cellularAutomata_global_ca_state' }, 'state_keys_of keyed');
-    $renderer->state_buffers->{'node_0_global_ca_state'} = 'BUF';
-    ok($renderer->move_state($old_keys, $new_keys), 'move_state moved buffer');
-    is($renderer->state_buffers->{'id_caA@synth/cellularAutomata_global_ca_state'}, 'BUF', 'buffer moved to new key');
-    ok(!exists $renderer->state_buffers->{'node_0_global_ca_state'}, 'old key removed');
+    is_deeply($new_keys, { global_ca_state => 'id_caA@synth.cellularAutomata_global_ca_state' }, 'state_keys_of keyed dot form');
+    ok(!$renderer->can('state_buffers'), 'invocation-local host has no persistent state_buffers');
+    ok(!$renderer->can('move_state'), 'invocation-local host has no move_state');
 
-    for my $bad (
+    # Duplicate _id emits S010 warning, falls back to positional key, and still compiles.
+    my $dup_plan = compile_dsl(
         "search synth, filter\nnoise(_id: \"dup\").invert(_id: \"dup\").write(o0)\nrender(o0)",
+        $effects,
+    );
+    is($dup_plan->{chains}[0]{steps}[0]{element_id}, 'dup', 'first duplicate keeps _id');
+    ok(!defined $dup_plan->{chains}[0]{steps}[1]{element_id}, 'second duplicate falls back to positional key');
+    my @s010 = grep { ($_->{code} // '') eq 'S010' && ($_->{severity} // '') eq 'warning' } @{ $dup_plan->{diagnostics} || [] };
+    is(scalar(@s010), 1, 'duplicate _id emits one S010 warning');
+
+    # Grammar ^[A-Za-z][A-Za-z0-9_]*$: invalid forms fail with S001.
+    for my $bad (
         "search synth\nnoise(_id: \"\").write(o0)\nrender(o0)",
         "search synth\nnoise(_id: 42).write(o0)\nrender(o0)",
+        "search synth\nnoise(_id: \"_leading\").write(o0)\nrender(o0)",
+        "search synth\nnoise(_id: \"9digit\").write(o0)\nrender(o0)",
+        "search synth\nnoise(_id: \"bad-dash\").write(o0)\nrender(o0)",
     ) {
         my $ok = eval { compile_dsl($bad, $effects); 1 };
-        ok(!$ok, "refused invalid/duplicate _id");
+        ok(!$ok, "refused invalid _id: $bad");
+        like($@, qr/S001/, 'invalid _id error carries S001');
     }
 };
 
@@ -457,8 +575,8 @@ subtest 'particle emitter surfaces forward to downstream behaviors' => sub {
     );
     my $plan = compile_dsl(
         "search synth, render, points\n"
-      . "solid().write(o1)\nsolid().write(o2)\nsolid().write(o3)\n"
-      . "solid().testEmit(heightTex: read(o1), diffuseTex: read(o2))"
+      . "noise(seed: 1).write(o1)\nnoise(seed: 2).write(o2)\nnoise(seed: 3).write(o3)\n"
+      . "perlin(seed: 4).testEmit(heightTex: read(o1), diffuseTex: read(o2))"
       . ".testFlow()"
       . ".testFlow(diffuseTex: none)"
       . ".testFlow(heightTex: read(o3))"
@@ -490,13 +608,12 @@ subtest 'portable v2 admission and param aliases' => sub {
     my $legacy = { func => 'solid', passes => [] };
     is(Math::Fractal::Noisemaker::Portable::assert_supported_portable_definition($legacy, 'synth/solid'), $legacy, 'legacy admitted');
 
-    my $v1 = { format => 'noisemaker-portable-effect', version => 1, passes => [] };
-    my $v2 = { format => 'noisemaker-portable-effect', version => 2, passes => { main => { name => 'main' } } };
-    is(Math::Fractal::Noisemaker::Portable::assert_supported_portable_definition($v1, 'synth/v1'), $v1, 'v1 admitted');
+    my $v2 = { format => 'noisemaker-portable-effect', version => 2, passes => { main => { program => 'demo' } } };
     is(Math::Fractal::Noisemaker::Portable::assert_supported_portable_definition($v2, 'synth/v2'), $v2, 'v2 admitted');
-    is_deeply(Math::Fractal::Noisemaker::Portable::normalize_passes($v2->{passes}), [{ name => 'main' }], 'object-keyed passes normalized');
+    is_deeply(Math::Fractal::Noisemaker::Portable::normalize_passes($v2->{passes}), [{ name => 'main', program => 'demo' }], 'object-keyed passes normalized with key as name');
 
     for my $bad (
+        { format => 'noisemaker-portable-effect', version => 1, passes => [] },
         { format => 'other', version => 2 },
         { format => 'noisemaker-portable-effect', version => 0 },
         { format => 'noisemaker-portable-effect', version => 3 },

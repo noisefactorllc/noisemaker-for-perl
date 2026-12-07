@@ -28,6 +28,7 @@ use Math::Fractal::Noisemaker::DSL qw(compile_dsl);
 use Math::Fractal::Noisemaker::ExternalInput qw(external_data_surface empty_mesh_data);
 use Math::Fractal::Noisemaker::FrameExportQueue;
 use Math::Fractal::Noisemaker::KernelCache;
+use Math::Fractal::Noisemaker::Legacy1x ();
 use Math::Fractal::Noisemaker::MeshRender;
 use Math::Fractal::Noisemaker::Iteration qw(
     compute_iteration_groups
@@ -78,6 +79,8 @@ sub bundle_dir {
 }
 
 sub meta {
+    my $edition = Math::Fractal::Noisemaker::Legacy1x::current_edition();
+    return $edition->{meta} if defined $edition;
     if (!$META) {
         my $path = File::Spec->catfile(bundle_dir(), 'metadata.json');
         open my $fh, '<:raw', $path or die "cannot read bundle metadata $path: $!\n";
@@ -89,6 +92,23 @@ sub meta {
 
 sub _kernel_for {
     my ($key) = @_;
+    if (my $edition = Math::Fractal::Noisemaker::Legacy1x::current_edition()) {
+        my $kernels = $edition->{kernels};
+        return $kernels->{$key} if ref $kernels eq 'HASH' && exists $kernels->{$key};
+        my $kernel_files = $edition->{kernel_files};
+        if (ref $kernel_files ne 'HASH' || !exists $kernel_files->{$key}) {
+            die "legacy 1.x edition $edition->{resolved_version} has no bundled kernel for $key\n";
+        }
+        my $path = $kernel_files->{$key};
+        return $edition->{kernel_cache}->get(
+            $key,
+            sub {
+                open my $fh, '<:raw', $path or die "cannot read legacy 1.x kernel $path: $!\n";
+                local $/;
+                return scalar <$fh>;
+            }
+        );
+    }
     return $CACHE->get(
         $key,
         sub {
@@ -158,9 +178,16 @@ sub _coerce {
         if (defined $value && !looks_like_number($value)) {    # enum name lookup
             return 0;    # CDN member with no inline choices: 0th member
         }
-        return $t eq 'int'
-            ? coerce_discrete_int(defined $value ? $value : 0)
-            : int(defined $value ? $value : 0);
+        if ($t eq 'int') {
+            my $has_bounds = defined $spec->{min} || defined $spec->{max};
+            return coerce_discrete_int(
+                defined $value ? $value : 0,
+                clamp => $has_bounds ? 1 : 0,
+                min   => $spec->{min},
+                max   => $spec->{max},
+            );
+        }
+        return int(defined $value ? $value : 0);
     }
     if ($t eq 'bool' || $t eq 'boolean') {
         if (defined $value && $value =~ /^\s*(?:1|true|yes|on)\s*$/i) { return 1 }
@@ -195,16 +222,21 @@ sub coerce_discrete_int {
     my ($value, %opt) = @_;
     die "expected a finite integer\n"
         if !defined $value || ref $value || JSON::PP::is_bool($value) || !_finite_number($value);
+    if (!ref($value) && $value =~ /\A\s*(?:0[xXbBoO]|NaN|Inf)/i) {
+        die "expected a finite base-10 integer\n";
+    }
     my $rounded = js_round($value);
     if (abs($rounded) >= DISCRETE_INT_LIMIT) {
         die "integer magnitude must be below 2^24 (" . DISCRETE_INT_LIMIT . ")\n";
     }
     if ($opt{clamp}) {
         if (defined $opt{min}) {
+            die "non-finite min bound\n" unless _finite_number($opt{min});
             my $lo = js_round($opt{min});
             $rounded = $lo if $rounded < $lo;
         }
         if (defined $opt{max}) {
+            die "non-finite max bound\n" unless _finite_number($opt{max});
             my $hi = js_round($opt{max});
             $rounded = $hi if $rounded > $hi;
         }
@@ -1476,6 +1508,26 @@ sub render_dsl {
     my $external_textures = $opt{external_textures};
     my $external_inputs = $opt{external_inputs};
     my %surfaces = %{ $opt{seed_surfaces} || {} };
+
+    my $ast = Math::Fractal::Noisemaker::DSL::parse_dsl($source);
+    if (defined $ast->{shaders}) {
+        my %resolve_opt;
+        $resolve_opt{provider} = $opt{legacy_shaders_provider}
+            if exists $opt{legacy_shaders_provider};
+        my $edition = Math::Fractal::Noisemaker::Legacy1x::resolve($ast->{shaders}, %resolve_opt);
+        die "Legacy 1.x shader edition '$ast->{shaders}' is unavailable\n" unless defined $edition;
+        return Math::Fractal::Noisemaker::Legacy1x::with_edition($edition, sub {
+            my $plan = compile_dsl($source, $edition->{effects}, { legacy_shaders_provider => sub { $edition } });
+            for my $chain (@{ $plan->{chains} }) {
+                _run_chain($chain, \%surfaces, $external_textures, $width, $height, $seed, $time,
+                    $external_inputs);
+            }
+            my $rendered = $surfaces{ $plan->{render_surface} };
+            die "Surface $plan->{render_surface} has not been written\n" unless defined $rendered;
+            return $rendered;
+        });
+    }
+
     my $plan = compile_dsl($source, meta()->{effects});
     for my $chain (@{ $plan->{chains} }) {
         _run_chain($chain, \%surfaces, $external_textures, $width, $height, $seed, $time,
@@ -1510,7 +1562,6 @@ sub new {
                 ? $options{on_sink_error}
                 : \&_report_sink_error,
         ),
-        state_buffers => {},
         sink_descriptor => {
             width => 0, height => 0, format => 'rgba8unorm',
             colorSpace => 'srgb', alphaMode => 'straight', fps => 60,
@@ -1519,8 +1570,7 @@ sub new {
     }, $class;
 }
 
-sub sink_manager  { $_[0]{sink_manager} }
-sub state_buffers { $_[0]{state_buffers} }
+sub sink_manager { $_[0]{sink_manager} }
 
 sub key_of {
     my ($class_or_self, $step, $step_index) = @_;
@@ -1528,7 +1578,11 @@ sub key_of {
     my $element_id = $step->{element_id};
     if (defined $element_id && !ref $element_id && $element_id ne '') {
         my $op = $step->{effect_id};
-        return defined $op ? "id_${element_id}\@${op}" : "id_${element_id}";
+        if (defined $op) {
+            (my $dotted = $op) =~ s{/}{.}g;
+            return "id_${element_id}\@${dotted}";
+        }
+        return "id_${element_id}";
     }
     return "node_${step_index}";
 }
@@ -1544,23 +1598,6 @@ sub state_keys_of {
         $keys{$tex_name} = "${prefix}_${tex_name}";
     }
     return \%keys;
-}
-
-sub move_state {
-    my ($self, $from_keys, $to_keys) = @_;
-    return 0 unless ref $from_keys eq 'HASH' && ref $to_keys eq 'HASH';
-    my $moved = 0;
-    my $buffers = $self->{state_buffers};
-    for my $tex_name (keys %$from_keys) {
-        my $old_key = $from_keys->{$tex_name};
-        my $new_key = $to_keys->{$tex_name};
-        next if !defined $new_key || $new_key eq '' || $old_key eq $new_key;
-        if (exists $buffers->{$old_key}) {
-            $buffers->{$new_key} = delete $buffers->{$old_key};
-            $moved = 1;
-        }
-    }
-    return $moved;
 }
 
 sub add_sink {
