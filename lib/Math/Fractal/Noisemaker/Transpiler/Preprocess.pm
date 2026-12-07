@@ -100,16 +100,25 @@ sub _assert_no_version_in_header {
     }
 }
 
+sub _u64be_frame {
+    my ($bytes) = @_;
+    my $len = length($bytes);
+    my $hi = int($len / 4294967296);
+    my $lo = $len - ($hi * 4294967296);
+    return pack('NN', $hi, $lo) . $bytes;
+}
+
 sub compute_include_digest {
     my ($key, $entry_source, $deps) = @_;
     my $sha = Digest::SHA->new(256);
     $sha->add("nm-include-v1\0");
-    $sha->add(Encode::encode('UTF-8', "$key\0"));
-    my $entry_bytes = Encode::encode('UTF-8', $entry_source);
-    $sha->add(length($entry_bytes) . "\0", $entry_bytes, "\0");
-    for my $dep_path (sort keys %{ $deps || {} }) {
-        my $dep_bytes = Encode::encode('UTF-8', $deps->{$dep_path});
-        $sha->add(Encode::encode('UTF-8', "$dep_path\0"), length($dep_bytes) . "\0", $dep_bytes, "\0");
+    $sha->add(_u64be_frame(Encode::encode('UTF-8', $key)));
+    $sha->add(_u64be_frame(Encode::encode('UTF-8', $entry_source)));
+    my @sorted = sort { $a->[0] cmp $b->[0] }
+        map { [ Encode::encode('UTF-8', $_), $_ ] } keys %{ $deps || {} };
+    for my $entry (@sorted) {
+        $sha->add(_u64be_frame($entry->[0]));
+        $sha->add(_u64be_frame(Encode::encode('UTF-8', $deps->{$entry->[1]})));
     }
     return $sha->hexdigest;
 }

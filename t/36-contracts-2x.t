@@ -180,6 +180,16 @@ GLSL
     my $dig2 = compute_include_digest('test/effect:main', $src, $deps2);
     isnt($dig1, $dig2, 'nm-include-v1 digest tracks dependency source bytes');
 
+    # Fixed cross-engine nm-include-v1 digest vector (u64be length framing).
+    my $vec_entry = "#include \"shared/hash.glsl\"\nvoid main(){}\n";
+    my $vec_dep   = "uint h(){return 1u;}\n";
+    my ($vexp, $vdeps) = expand_includes_with_deps($vec_entry, { 'shared/hash.glsl' => $vec_dep });
+    is(
+        compute_include_digest('glsl/main.glsl', $vec_entry, $vdeps),
+        'd70f5102b3651409f6b64e5d6c92c6db88333a75576b16ececebbe3824efb5f0',
+        'nm-include-v1 digest matches canonical u64be-framed engine vector'
+    );
+
     # Duplicate #include fails with duplicate-include.
     my $dup_ok = eval { normalize("#include \"shared/hash.glsl\"\n#include \"shared/hash.glsl\"\nvoid main() {}\n"); 1 };
     ok(!$dup_ok, 'duplicate #include refused');
