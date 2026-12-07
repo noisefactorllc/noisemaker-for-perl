@@ -123,7 +123,7 @@ with the Perl version, effect or DSL program, parameters, dimensions, and error.
 
 =head1 SEE ALSO
 
-L<https://noisemaker.app> - Noisemaker
+L<https://noisemaker.graphics> - Noisemaker
 
 L<https://noisedeck.app> - Noisedeck, built on the same engine
 
