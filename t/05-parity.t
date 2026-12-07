@@ -206,10 +206,10 @@ my $ns_four = render_effect(
 );
 is(max_diff($ns_one, $ns_four), 0, 'navierStokes group loop does not multiply pass repeat');
 
-# The pinned generated CPU kernel stores the live frame in every history slot:
-# `slots[k] = (s.a < 0.5) ? cur : s` writes both ternary branches, so empty
-# slots fall back to `cur`; this is a source-compatibility check for the
-# canonical artifact.
+# temporalAberration reads pre-shift history with default delays (0, 4, 8) and
+# falls back to the live rgba16f frame for unwritten slots
+# (`slots[k] = (s.a < 0.5) ? cur : s`). This is a source-compatibility check
+# for the canonical artifact.
 my $temporal_input = render_effect(
     'synth/solid', { color => '#336699' }, undef,
     width => 8, height => 8, seed => 1, time => 0.25,
