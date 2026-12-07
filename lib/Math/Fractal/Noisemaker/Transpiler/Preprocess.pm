@@ -55,20 +55,7 @@ sub _canonical_compatibility {
         my $vectors = ($source =~ s{\bvec2\s+(u|px|cell|jitter|center|delta|centerGlobal|centerUV|p|sampP|sampN|uv|gc)\s*=\s*([^;]+);}{vec2 $1 = vec2($2);}g);
         die "strokes canonical vector declarations changed\n" unless $vectors == 15;
     }
-    if (defined $canonical_key
-        && $canonical_key eq 'filter/temporalAberration:temporalAberration') {
-        # The pinned CPU oracle's glsl-transpiler lowering evaluates `cur` on
-        # an empty history slot but assigns only the false branch. Preserve
-        # that observable behavior rather than the source GLSL's intended
-        # empty-slot fallback, because render parity is defined by the pinned
-        # generated CPU kernel.
-        my $rewritten = ($source =~ s{
-            slots\[(\d)\]\s*=\s*\(s\.a\s*<\s*0\.5\)\s*\?\s*cur\s*:\s*s\s*;
-        }{if (!(s.a < 0.5)) { slots[$1] = s; }}gx);
-        die "temporalAberration canonical compatibility pattern changed\n"
-            unless $rewritten == 8;
-    }
-    elsif (defined $canonical_key && $canonical_key eq 'synth3d/flythrough3d:precompute') {
+    if (defined $canonical_key && $canonical_key eq 'synth3d/flythrough3d:precompute') {
         # FractalResult holds exactly three floats. The canonical kernel
         # lowers it to a vec3 (dist, trap, iterRatio as x, y, z), so the Perl
         # kernel follows the same lowering.

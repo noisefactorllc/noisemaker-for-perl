@@ -1,7 +1,7 @@
 {
   "repository": "noisefactorllc/noisemaker-for-cpu",
-  "revision": "26743342a92e08ae31bddd84da4a61f5036ebd11",
+  "revision": "5a7ea2c022e58d960005086fad8b7a7e0a7ad658",
   "upstream_revision": "0c96a71abdf2808309865741390d8dec71b87ba4",
   "upstream_source_sha256": "498eed221eadeeeb8712af2027f90f0c793062d1caa7bd9c8b77eb26572b2a8f",
-  "runtime_sha256": "e73d960973620f53a1984f54e435f4f64c1da4b3e8deb26f6d056c68c87eb3e5"
+  "runtime_sha256": "a19c2f4a47e29c74ad70d48f2f704c6fc97ae32a372af6ed95e70fd456beb254"
 }
