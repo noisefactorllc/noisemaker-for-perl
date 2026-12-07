@@ -48,7 +48,7 @@ sub dla_surfaces {
     is_deeply($step->{surfaces}{heightTex}, ['surface', 'o1'],
         'alias: fieldTex migrates to the canonical heightTex surface binding');
     ok(!exists $step->{surfaces}{fieldTex}, 'alias: the alias name is consumed');
-    like($warnings[0], qr/param 'fieldTex' is deprecated, use 'heightTex' instead\. Aliases will be removed on 2027-06-01\./,
+    like($warnings[0], qr/param 'fieldTex' is deprecated, use 'heightTex' instead\. Aliases will be removed on 2028-06-01\./,
         'alias: the deprecation warning carries the removal date');
 }
 

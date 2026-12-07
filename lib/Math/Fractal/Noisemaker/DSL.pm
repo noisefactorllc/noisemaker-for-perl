@@ -1109,7 +1109,7 @@ sub _surface_marker {
 # Python's list(param_specs.keys()) (see module header).
 # Hard removal date for every deprecated parameter alias, mirroring upstream's
 # ALIAS_EOL_DATE (shaders/src/lang/paramAliases.js).
-my $ALIAS_EOL_DATE = '2027-06-01';
+my $ALIAS_EOL_DATE = '2028-06-01';
 
 sub _normalize_effect_detailed {
     my ($effect_id, $spec, $args, $seen_ids) = @_;
