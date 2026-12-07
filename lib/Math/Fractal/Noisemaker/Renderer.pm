@@ -1191,6 +1191,7 @@ sub render_effect {
 # that must already have been written.
 sub _resolve_surface_marker {
     my ($marker, $current, $surfaces) = @_;
+    return undef unless defined $marker;
     return $current if !ref $marker && $marker eq '@current';
     my $name = $marker->[1];
     my $surf = $surfaces->{$name};
@@ -1216,8 +1217,9 @@ sub _particle_forwarded_surfaces {
 # Mirror the JS renderer's per-step binding: the chain's current image is the
 # effect's inputTex; each surface param is bound by param name (the path
 # render_effect resolves), and external textures (imageTex/textTex/named)
-# pass straight through. Explicit surface args and inputTex-defaults win over
-# them.
+# pass straight through. Explicit surface args and inline starter targets win
+# over particle-forwarded surfaces; particle-forwarded surfaces win over
+# default inputTex bindings.
 sub _inputs_for_step {
     my ($step, $current, $surfaces, $external_textures, $particle_surfaces, $effect_def) = @_;
     my $bundle = _chain_bundle($current);
@@ -1225,27 +1227,36 @@ sub _inputs_for_step {
     $inputs{inputTex}   = $bundle->{image} if defined $bundle->{image};
     $inputs{inputTex3d} = $bundle->{volume} if defined $bundle->{volume};
     $inputs{inputGeo}   = $bundle->{geometry} if defined $bundle->{geometry};
+    for my $pname (sort keys %{ $step->{surfaces} }) {
+        my $surf = _resolve_surface_marker($step->{surfaces}{$pname}, $bundle->{image}, $surfaces);
+        $inputs{$pname} = $surf if defined $surf;
+    }
     if (ref $particle_surfaces eq 'HASH' && %$particle_surfaces) {
         my $def = $effect_def || (meta()->{effects} || {})->{ $step->{effect_id} // '' } || {};
         my $params_def = $def->{params} || {};
+        my $explicit = ref $step->{explicit_params} eq 'HASH' ? $step->{explicit_params} : undef;
+        my $inline_target = $step->{inline_surface_target};
         for my $name (qw(heightTex diffuseTex)) {
             my $pspec = $params_def->{$name};
             next unless ref $pspec eq 'HASH' && ($pspec->{type} // '') eq 'surface';
             next unless defined $particle_surfaces->{$name};
+            next if defined $inline_target && $inline_target eq $name;
+            if (defined $explicit) {
+                next if $explicit->{$name};
+            }
+            elsif (exists(($step->{surfaces} || {})->{$name})) {
+                next;
+            }
             $inputs{$name} = $particle_surfaces->{$name};
         }
-    }
-    for my $pname (sort keys %{ $step->{surfaces} }) {
-        my $surf = _resolve_surface_marker($step->{surfaces}{$pname}, $bundle->{image}, $surfaces);
-        $inputs{$pname} = $surf if defined $surf;
     }
     return \%inputs;
 }
 
 sub _run_effect_step {
     my ($step, $current, $surfaces, $external_textures, $width, $height, $seed, $time,
-        $external_inputs) = @_;
-    my $inputs = _inputs_for_step($step, $current, $surfaces, $external_textures);
+        $external_inputs, $particle_surfaces) = @_;
+    my $inputs = _inputs_for_step($step, $current, $surfaces, $external_textures, $particle_surfaces);
     return render_effect(
         $step->{effect_id}, $step->{params}, $inputs,
         width => $width, height => $height, seed => $seed, time => $time,
@@ -1435,8 +1446,17 @@ sub _run_chain {
                 );
             }
             else {
-                $current = _run_effect_step($step, $current, $surfaces, $external_textures,
-                    $width, $height, $seed, $time, $external_inputs);
+                my $particle_surfaces;
+                for my $group_step (@{ $group->{steps} }) {
+                    my $def = (meta()->{effects} || {})->{ $group_step->{effect_id} // '' } || {};
+                    my $is_particle_owner = exists(($def->{textures} || {})->{global_xyz}) ? 1 : 0;
+                    if ($is_particle_owner) {
+                        $particle_surfaces = _particle_forwarded_surfaces($group_step, $current, $surfaces);
+                    }
+                    my $inherited = $is_particle_owner ? undef : $particle_surfaces;
+                    $current = _run_effect_step($group_step, $current, $surfaces, $external_textures,
+                        $width, $height, $seed, $time, $external_inputs, $inherited);
+                }
             }
         }
     }

@@ -1350,7 +1350,8 @@ sub _compile_chain {
         my $received_volume = $has_volume;
         if ($domain eq 'volume-generator') {
             if ($index != 0 && !($spec->{iterated} && $has_volume)) {
-                _throw("Generator $effect_id must begin a chain", $call->{loc}) if $legacy_1x;
+                _throw("Generator $effect_id must begin a chain", $call->{loc})
+                    if $legacy_1x || (exists $spec->{starter} && defined $spec->{starter} && !$spec->{starter});
                 $inline_starter = 1;
             }
             $starts_with_generator = 1 if $index == 0;
@@ -1376,9 +1377,10 @@ sub _compile_chain {
             _throw("$effect_id requires a current image", $call->{loc}) unless $has_image;
             $open_loop = undef;
         }
-        elsif ($spec->{kind} eq 'generator') {
+        elsif ($spec->{kind} eq 'generator' || $spec->{starter}) {
             if ($index != 0) {
-                _throw("Generator $effect_id must begin a chain", $call->{loc}) if $legacy_1x;
+                _throw("Generator $effect_id must begin a chain", $call->{loc})
+                    if $legacy_1x || (exists $spec->{starter} && defined $spec->{starter} && !$spec->{starter});
                 $inline_starter = 1;
             }
             else {
@@ -1388,10 +1390,12 @@ sub _compile_chain {
             $has_image = 1;
         }
         elsif (!$has_image) {
-            my $requires_input_tex = 0;
-            for my $p (@{ $spec->{passes} }) {
-                my @sources = values %{ $p->{inputs} || {} };
-                $requires_input_tex = 1, last if grep { defined $_ && $_ eq 'inputTex' } @sources;
+            my $requires_input_tex = (exists $spec->{starter} && defined $spec->{starter} && !$spec->{starter}) ? 1 : 0;
+            if (!$requires_input_tex) {
+                for my $p (@{ $spec->{passes} }) {
+                    my @sources = values %{ $p->{inputs} || {} };
+                    $requires_input_tex = 1, last if grep { defined $_ && $_ eq 'inputTex' } @sources;
+                }
             }
             if ($requires_input_tex) {
                 _throw("$spec->{kind} $effect_id requires an input; begin with a generator or read(oN)",
@@ -1403,23 +1407,32 @@ sub _compile_chain {
         my ($params, $surfaces, $provided, $element_id) = _normalize_effect_detailed(
             $effect_id, $spec, $args, ($_SCOPE ? $_SCOPE->{seen_ids} : undef),
         );
+        my $inline_surface_target;
         if ($inline_starter) {
             if ($received_image) {
                 my $target = _first_unset_input($spec, $provided, ['surface']);
-                $surfaces->{$target} = '@current' if defined $target;
+                if (defined $target) {
+                    $surfaces->{$target} = '@current';
+                    $inline_surface_target = $target;
+                }
             }
             elsif ($received_volume) {
                 my $target = _first_unset_input($spec, $provided, ['volume']);
-                $surfaces->{$target} = '@current' if defined $target;
+                if (defined $target) {
+                    $surfaces->{$target} = '@current';
+                    $inline_surface_target = $target;
+                }
             }
         }
         my %step = (
-            kind      => 'effect',
-            effect_id => $effect_id,
-            params    => $params,
-            surfaces  => $surfaces,
-            loc       => $call->{loc},
+            kind            => 'effect',
+            effect_id       => $effect_id,
+            params          => $params,
+            surfaces        => $surfaces,
+            explicit_params => $provided,
+            loc             => $call->{loc},
         );
+        $step{inline_surface_target} = $inline_surface_target if defined $inline_surface_target;
         $step{element_id} = $element_id if defined $element_id;
         $step{inline_starter} = 1 if $inline_starter;
         $step{inline_chains} = $inline_chains if @$inline_chains;

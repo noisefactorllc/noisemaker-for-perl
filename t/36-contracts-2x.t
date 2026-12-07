@@ -344,6 +344,19 @@ subtest 'inline starters on 2.x and legacy 1x refusal' => sub {
             paramOrder => ['firstTex', 'secondTex'],
             textures => {}, passes => [],
         },
+        'synth/noInlineStarter' => {
+            namespace => 'synth', func => 'noInlineStarter', kind => 'generator',
+            domain => 'image', starter => 0,
+            params => {}, paramOrder => [], textures => {}, passes => [],
+        },
+        'mixer/inlineMixer' => {
+            namespace => 'mixer', func => 'inlineMixer', kind => 'mixer',
+            domain => 'image', starter => 1,
+            params => {
+                tex => { type => 'surface', default => 'none' },
+            },
+            paramOrder => ['tex'], textures => {}, passes => [],
+        },
     );
 
     my $plan1 = compile_dsl("search synth\nsolid(color: #ff0000).dualStarter().write(o0)\nrender(o0)", \%catalog);
@@ -351,6 +364,16 @@ subtest 'inline starters on 2.x and legacy 1x refusal' => sub {
     ok($s1->{inline_starter}, 'inline_starter flag set');
     is($s1->{surfaces}{firstTex}, '@current', 'incoming image fills first unset surface input');
     ok(!exists $s1->{surfaces}{secondTex}, 'second surface input untouched');
+
+    my $ok_no_inline = eval { compile_dsl("search synth\nsolid().noInlineStarter().write(o0)\nrender(o0)", \%catalog); 1 };
+    ok(!$ok_no_inline, 'starter: false generator refused mid-chain even on 2.x');
+
+    my $plan_mixer = compile_dsl("search synth, mixer\nsolid().inlineMixer().write(o0)\nrender(o0)", \%catalog);
+    my $sm = $plan_mixer->{chains}[0]{steps}[1];
+    ok($sm->{inline_starter}, 'starter: true mixer compiles as inline starter on 2.x');
+    is($sm->{surfaces}{tex}, '@current', 'starter: true mixer binds first unset surface input');
+    my $ok_mixer_1x = eval { compile_dsl("search synth, mixer\nshaders 1\nsolid().inlineMixer().write(o0)\nrender(o0)", \%catalog); 1 };
+    ok(!$ok_mixer_1x, 'shaders 1 rejects starter: true mixer mid-chain');
 
     my $plan2 = compile_dsl(
         "search synth\nsolid(color: #00ff00).write(o1)\nsolid(color: #ff0000).dualStarter(firstTex: o1).write(o0)\nrender(o0)",
@@ -407,6 +430,56 @@ subtest 'particle emitter surfaces forward to downstream behaviors' => sub {
     my $in3 = Math::Fractal::Noisemaker::Renderer::_inputs_for_step($b3, undef, $surfaces, undef, $fwd, $behavior_def);
     is($in3->{heightTex}, $surf_a, 'b3 still sees emitter heightTex');
     is($in3->{diffuseTex}, $surf_b, 'b3 still sees emitter diffuseTex');
+
+    # Compiled DSL precedence: emitter forwarding overrides default: "inputTex",
+    # while explicit override and explicit `none` both take precedence.
+    my $surf_chain = Math::Fractal::Noisemaker::Surface->new(4, 4);
+    my %dsl_catalog = (
+        %{ meta()->{effects} },
+        'render/testEmit' => {
+            namespace => 'render', func => 'testEmit', kind => 'filter', domain => 'image',
+            iterated => 1, textures => { global_xyz => {} }, passes => [],
+            params => {
+                heightTex  => { type => 'surface', default => 'none' },
+                diffuseTex => { type => 'surface', default => 'none' },
+            },
+            paramOrder => ['heightTex', 'diffuseTex'],
+        },
+        'points/testFlow' => {
+            namespace => 'points', func => 'testFlow', kind => 'filter', domain => 'image',
+            textures => {}, passes => [],
+            params => {
+                heightTex  => { type => 'surface', default => 'inputTex' },
+                diffuseTex => { type => 'surface', default => 'none' },
+            },
+            paramOrder => ['heightTex', 'diffuseTex'],
+        },
+    );
+    my $plan = compile_dsl(
+        "search synth, render, points\n"
+      . "solid().write(o1)\nsolid().write(o2)\nsolid().write(o3)\n"
+      . "solid().testEmit(heightTex: read(o1), diffuseTex: read(o2))"
+      . ".testFlow()"
+      . ".testFlow(diffuseTex: none)"
+      . ".testFlow(heightTex: read(o3))"
+      . ".write(o0)\nrender(o0)",
+        \%dsl_catalog,
+    );
+    my $steps = $plan->{chains}[3]{steps};
+    my $dsl_fwd = Math::Fractal::Noisemaker::Renderer::_particle_forwarded_surfaces($steps->[1], $surf_chain, $surfaces);
+    my $flow_def = $dsl_catalog{'points/testFlow'};
+
+    my $f1 = Math::Fractal::Noisemaker::Renderer::_inputs_for_step($steps->[2], $surf_chain, $surfaces, undef, $dsl_fwd, $flow_def);
+    is($f1->{heightTex},  $surf_a, 'forwarded heightTex overrides default: inputTex');
+    is($f1->{diffuseTex}, $surf_b, 'forwarded diffuseTex inherited when omitted');
+
+    my $f2 = Math::Fractal::Noisemaker::Renderer::_inputs_for_step($steps->[3], $surf_chain, $surfaces, undef, $dsl_fwd, $flow_def);
+    is($f2->{heightTex}, $surf_a, 'omitted heightTex still inherited alongside diffuseTex: none');
+    ok(!exists $f2->{diffuseTex}, 'explicit diffuseTex: none blocks emitter forwarding');
+
+    my $f3 = Math::Fractal::Noisemaker::Renderer::_inputs_for_step($steps->[4], $surf_chain, $surfaces, undef, $dsl_fwd, $flow_def);
+    is($f3->{heightTex},  $surf_override, 'explicit heightTex: read(o3) wins over emitter');
+    is($f3->{diffuseTex}, $surf_b,        'omitted diffuseTex still inherited alongside heightTex override');
 };
 
 # ---- Portable v2 admission, pass normalization, and param aliases ----
