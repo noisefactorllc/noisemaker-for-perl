@@ -1,5 +1,5 @@
 <!-- repo-hero -->
-<a href="https://noisemaker.app/"><img src="docs/hero.jpg" alt="Noisemaker for CPU (Perl)" width="100%"></a>
+<a href="https://noisemaker.graphics/"><img src="docs/hero.jpg" alt="Noisemaker for CPU (Perl)" width="100%"></a>
 
 <sub>Open source from <a href="https://noisefactor.io">Noise Factor</a> &middot; <a href="https://github.com/noisefactorllc">more projects</a></sub>
 
@@ -9,7 +9,7 @@
 
 **Math::Fractal::Noisemaker v1.000** — a software runtime for shaders, in pure Perl.
 
-This is the Perl home of the [Noisemaker](https://noisemaker.app) rendering engine. It runs a bundled catalog of 210 generators, filters, mixers, and typed effects entirely on the CPU. The parity evidence and its limits are described below.
+This is the Perl home of the [Noisemaker](https://noisemaker.graphics) rendering engine. It runs a bundled catalog of 210 generators, filters, mixers, and typed effects entirely on the CPU. The parity evidence and its limits are described below.
 Rendering works offline. During development, a pure-Perl GLSL ES 3.00 front end transpiles source from the Noisemaker shader CDN into the bundled kernels. The runtime implements:
 
 - Float32 register rounding.
