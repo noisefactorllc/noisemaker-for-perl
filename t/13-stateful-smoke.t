@@ -26,7 +26,7 @@ my $temporal = render_effect(
 );
 is_deeply(
     $temporal->data,
-    [0.199951171875, 0, 0, 1],
+    [0.199951171875, 0.39990234375, 0.599609375, 1],
     'temporal history initialization matches the pinned CPU kernel at two iterations',
 );
 
