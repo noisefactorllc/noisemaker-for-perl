@@ -87,6 +87,24 @@ GLSL
 is_deeply(render_probe('synth/navierStokes:nsSplat', $navier, {x => 31.37}),
     [(0.484375) x 4], 'Navier-Stokes hash rounds before fract');
 
+my $navier_2x = <<'GLSL';
+uniform int seed;
+out vec4 fragColor;
+uint nm_seed_u32(int s) { return uint(s); }
+float nm_rand_f32(uint s, uint i) { return float(s + i) * 0.25; }
+void main() { fragColor = vec4(nm_rand_f32(nm_seed_u32(seed), 1u)); }
+GLSL
+is_deeply(render_probe('synth/navierStokes:nsSplat', $navier_2x, {seed => 1}),
+    [(0.5) x 4], 'Navier-Stokes 2.x shared integer hash passes through unchanged');
+ok(!eval {
+    Math::Fractal::Noisemaker::Transpiler::Preprocess::normalize(
+        "out vec4 fragColor;\nvoid main() { fragColor = vec4(0.0); }\n",
+        {}, 'synth/navierStokes:nsSplat',
+    );
+    1;
+} && $@ =~ /navierStokes canonical hash11 pattern changed/,
+    'Navier-Stokes rejects unrecognized hash drift fail-closed');
+
 my $mirror = <<'GLSL';
 uniform float x;
 out vec4 fragColor;

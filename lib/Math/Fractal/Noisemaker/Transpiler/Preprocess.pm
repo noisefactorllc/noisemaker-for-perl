@@ -315,7 +315,11 @@ sub _canonical_compatibility {
     }
     elsif (defined $canonical_key && $canonical_key eq 'synth/navierStokes:nsSplat') {
         my $hash = ($source =~ s{\Qreturn fract(sin(x * 12.9898) * 43758.5453);\E}{return fract(float(float(sin(float(float(x) * 12.9898))) * 43758.5453));}g);
-        die "navierStokes canonical hash11 pattern changed\n" unless $hash == 1;
+        if ($hash == 0 && $source =~ /\bnm_rand_f32\s*\(/ && $source =~ /\bnm_seed_u32\s*\(/) {
+            # 2.x nsSplat uses shared integer hashing instead of hash11.
+        } else {
+            die "navierStokes canonical hash11 pattern changed\n" unless $hash == 1;
+        }
     }
     elsif (defined $canonical_key && $canonical_key =~ m{^synth3d/(?:reactionDiffusion3d|cellularAutomata3d):simulate$}) {
         my $hash = ($source =~ s{
