@@ -42,12 +42,35 @@ sub cooperating_group_for {
     return undef;
 }
 
+my %SHARED_PARTICLE_RESOURCES = map { $_ => 1 } qw(global_xyz global_vel global_rgba);
+
+sub _allows_legacy_builtin_group_inference {
+    my ($definition) = @_;
+    return 0 unless ref $definition eq 'HASH';
+    return 0 if defined $definition->{cooperatingGroups}
+        || defined $definition->{format}
+        || defined $definition->{tiling}
+        || defined $definition->{loopLevel};
+    my $ns = $definition->{namespace} // '';
+    return ($ns eq 'points' || $ns eq 'render') ? 1 : 0;
+}
+
 sub shared_global_texture {
-    my ($definition, $tex_name) = @_;
+    my ($definition, $tex_name, $legacy_1x) = @_;
     return 0 unless defined $tex_name && !ref $tex_name && $tex_name =~ /\Aglobal_/;
-    return 1 if defined cooperating_group_for($definition, $tex_name);
-    return 0 if ref $definition eq 'HASH' && ref $definition->{cooperatingGroups} eq 'ARRAY';
-    return (is_particle_state_name($tex_name) || $tex_name eq 'global_accum' || $tex_name =~ /\Aglobal_mesh0_/) ? 1 : 0;
+    if ($legacy_1x) {
+        return ($tex_name eq 'global_accum' || is_particle_state_name($tex_name) || $tex_name =~ /\Aglobal_mesh\d+_(?:positions|normals)\z/) ? 1 : 0;
+    }
+    return 0 unless ref $definition eq 'HASH';
+    return defined(cooperating_group_for($definition, $tex_name)) ? 1 : 0
+        if ref $definition->{cooperatingGroups} eq 'ARRAY';
+    return 0 unless _allows_legacy_builtin_group_inference($definition);
+    return 1 if $SHARED_PARTICLE_RESOURCES{$tex_name};
+    if ($tex_name eq 'global_accum') {
+        my $role = $definition->{loopRole} // '';
+        return ($role eq 'begin' || $role eq 'end') ? 1 : 0;
+    }
+    return $tex_name =~ /\Aglobal_mesh\d+_(?:positions|normals)\z/ ? 1 : 0;
 }
 
 sub _definition {

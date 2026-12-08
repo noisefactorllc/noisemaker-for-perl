@@ -1457,6 +1457,20 @@ sub _compile_chain {
     return { steps => \@steps, loc => $chain->{loc} };
 }
 
+sub _overlay_user_effects {
+    my ($edition_effects, $caller_effects) = @_;
+    return $edition_effects unless ref $caller_effects eq 'HASH' && $caller_effects != $edition_effects;
+    my %user;
+    for my $key (keys %$caller_effects) {
+        my $val = $caller_effects->{$key};
+        if ($key =~ m{\Auser[/.]} || (ref $val eq 'HASH' && ($val->{namespace} // '') eq 'user')) {
+            $user{$key} = $val;
+        }
+    }
+    return $edition_effects unless %user;
+    return { %$edition_effects, %user };
+}
+
 sub compile_dsl {
     my ($source, $effects, $options) = @_;
     $options = {} unless defined $options;
@@ -1476,7 +1490,7 @@ sub compile_dsl {
                 $ast->{loc},
             );
         }
-        $active_effects = $edition->{effects};
+        $active_effects = _overlay_user_effects($edition->{effects}, $effects);
         $shaders_edition = {
             requested_version      => $edition->{requested_version},
             resolved_version       => $edition->{resolved_version},

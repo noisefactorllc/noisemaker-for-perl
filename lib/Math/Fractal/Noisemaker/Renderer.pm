@@ -35,6 +35,7 @@ use Math::Fractal::Noisemaker::Iteration qw(
     group_owner_state_size
     is_particle_state_name
     iteration_delta_time
+    shared_global_texture
     wrap01
 );
 use Math::Fractal::Noisemaker::PassRunner qw(run_pass run_pass_deriv run_pass_mrt);
@@ -732,16 +733,22 @@ sub _particle_destination {
     return _destination($fallback, $name, $referencing_state->{params}, $width, $height);
 }
 
+sub _is_shared_group_resource {
+    my ($eff, $name) = @_;
+    my $legacy_1x = defined Math::Fractal::Noisemaker::Legacy1x::current_edition() ? 1 : 0;
+    return shared_global_texture($eff, $name, $legacy_1x);
+}
+
 sub _output_destination {
     my ($name, $state, $states, $width, $height, $pass, $resources) = @_;
-    return is_particle_state_name($name)
+    return (_is_shared_group_resource($state->{eff}, $name) && $name ne 'global_accum')
         ? _particle_destination($name, $state, $states, $width, $height)
         : _destination($state->{eff}, $name, $state->{params}, $width, $height, $pass, $resources);
 }
 
 sub _output_format {
     my ($name, $state, $states) = @_;
-    if (is_particle_state_name($name)) {
+    if (_is_shared_group_resource($state->{eff}, $name) && $name ne 'global_accum') {
         my $owner = _particle_definition_state($name, $states);
         return _format_for($owner->{eff}, $name) if $owner;
         return 'rgba32f' if $name eq 'global_xyz' || $name eq 'global_vel';
@@ -762,7 +769,7 @@ sub _resolve_particle_input {
 
 sub _store_output {
     my ($name, $surface, $state, $group_resources) = @_;
-    if (is_particle_state_name($name) || $name eq 'global_accum') {
+    if (_is_shared_group_resource($state->{eff}, $name)) {
         $group_resources->{$name} = $surface;
     }
     else {
@@ -826,7 +833,7 @@ sub _initialize_overlay {
 sub _ensure_iteration_scratch {
     my ($state, $inputs, $width, $height) = @_;
     for my $name (sort keys %{ $state->{eff}{textures} || {} }) {
-        next if is_particle_state_name($name);
+        next if _is_shared_group_resource($state->{eff}, $name);
         next if defined $state->{attachments}{$name} || defined $inputs->{$name};
         $state->{attachments}{$name} = _destination($state->{eff}, $name, $state->{params}, $width, $height);
         $state->{attachments}{$name}->clear;
@@ -966,7 +973,10 @@ sub _run_state_once {
         next unless $repeat;
         for (1 .. $repeat) {
             my %textures;
-            my %resources = (%effective_inputs, %{ $state->{attachments} }, %$group_resources);
+            my %shared_res = map {
+                _is_shared_group_resource($state->{eff}, $_) ? ($_ => $group_resources->{$_}) : ()
+            } keys %$group_resources;
+            my %resources = (%effective_inputs, %shared_res, %{ $state->{attachments} });
             for my $sampler (sort keys %$surface_params) {
                 my $surface = $surface_params->{$sampler};
                 $surface->filter((defined $external_tex && $sampler eq $external_tex) ? 'linear' : 'nearest');
@@ -975,11 +985,10 @@ sub _run_state_once {
             for my $sampler (sort keys %{ $pass->{inputs} || {} }) {
                 my $source = $pass->{inputs}{$sampler};
                 my $surface;
-                if (is_particle_state_name($source)) {
-                    $surface = _resolve_particle_input($source, $state, $states, $group_resources, $width, $height);
-                }
-                elsif (defined $source && $source eq 'global_accum') {
-                    $surface = $group_resources->{$source};
+                if (_is_shared_group_resource($state->{eff}, $source)) {
+                    $surface = $source eq 'global_accum'
+                        ? $group_resources->{$source}
+                        : _resolve_particle_input($source, $state, $states, $group_resources, $width, $height);
                 }
                 elsif (defined $source && ($source eq 'selfTex' || $source eq 'feedback')) {
                     $surface = $state->{self_tex} || $blank;
@@ -1053,7 +1062,7 @@ sub _run_state_once {
                     $state->{effect_id}, $pass->{program});
                 die "Missing CPU scatter adapter '$state->{effect_id}:$pass->{program}'\n"
                     unless ref $draw_op eq 'CODE';
-                my $previous = (is_particle_state_name($output_names[0]) || $output_names[0] eq 'global_accum')
+                my $previous = _is_shared_group_resource($state->{eff}, $output_names[0])
                     ? $group_resources->{ $output_names[0] }
                     : $state->{attachments}{ $output_names[0] };
                 @{ $destinations[0]->data } = @{ $previous->data }

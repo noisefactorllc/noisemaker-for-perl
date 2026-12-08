@@ -23,9 +23,10 @@ sub assert_supported_portable_definition {
     die "$effect_id: effect definition must be a hash reference\n"
         unless ref $definition eq 'HASH';
 
+    return $definition unless exists $definition->{format};
+
     my $fmt = $definition->{format};
     my $version = $definition->{version};
-    return $definition if !defined $fmt && !defined $version;
 
     if (!defined $fmt || ref $fmt || $fmt ne SUPPORTED_PORTABLE_FORMAT) {
         my $shown = defined $fmt ? "'$fmt'" : 'undef';

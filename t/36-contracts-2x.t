@@ -617,12 +617,19 @@ subtest 'portable v2 admission and param aliases' => sub {
 
     my $legacy = { func => 'solid', passes => [] };
     is(Math::Fractal::Noisemaker::Portable::assert_supported_portable_definition($legacy, 'synth/solid'), $legacy, 'legacy admitted');
+    my $legacy_with_version = { func => 'solid', version => 1, passes => [] };
+    is(
+        Math::Fractal::Noisemaker::Portable::assert_supported_portable_definition($legacy_with_version, 'synth/solid_v1'),
+        $legacy_with_version,
+        'legacy omitting format passes even with unrelated version metadata',
+    );
 
     my $v2 = { format => 'noisemaker-portable-effect', version => 2, passes => { main => { program => 'demo' } } };
     is(Math::Fractal::Noisemaker::Portable::assert_supported_portable_definition($v2, 'synth/v2'), $v2, 'v2 admitted');
     is_deeply(Math::Fractal::Noisemaker::Portable::normalize_passes($v2->{passes}), [{ name => 'main', program => 'demo' }], 'object-keyed passes normalized with key as name');
 
     for my $bad (
+        { format => undef, version => 2 },
         { format => 'noisemaker-portable-effect', version => 1, passes => [] },
         { format => 'other', version => 2 },
         { format => 'noisemaker-portable-effect', version => 0 },
@@ -634,6 +641,158 @@ subtest 'portable v2 admission and param aliases' => sub {
         my $ok = eval { Math::Fractal::Noisemaker::Portable::assert_supported_portable_definition($bad, 'synth/bad'); 1 };
         ok(!$ok, 'refused unsupported portable definition');
     }
+};
+
+subtest 'shaders 1x overlays caller user effects without mutating edition' => sub {
+    my $user_fx = {
+        namespace => 'user', func => 'customFx', kind => 'filter', domain => 'image',
+        format => 'noisemaker-portable-effect', version => 2,
+        params => {}, paramOrder => [], textures => {}, passes => [],
+    };
+    my %caller_effects = ('user/customFx' => $user_fx);
+    for my $pragma ('1', '1.0', '1.0.353') {
+        my $ed = Math::Fractal::Noisemaker::Legacy1x::resolve($pragma);
+        ok(!exists $ed->{effects}{'user/customFx'}, "edition $pragma starts without user/customFx");
+        my $plan = compile_dsl(
+            "search synth, user\nshaders $pragma\nnoise(seed: 1).customFx().write(o0)\nrender(o0)",
+            \%caller_effects,
+        );
+        ok($plan->{legacy_1x}, "shaders $pragma sets legacy_1x");
+        my @eids = map { $_->{effect_id} } grep { $_->{kind} eq 'effect' } @{ $plan->{chains}[0]{steps} };
+        is_deeply(\@eids, ['synth/noise', 'user/customFx'], "shaders $pragma overlays caller user effect");
+        ok(!exists $ed->{effects}{'user/customFx'}, "shaders $pragma does not mutate cached legacy edition");
+    }
+};
+
+subtest '2x isolates private particle globals per step instance' => sub {
+    my $effects = meta()->{effects};
+    my $flow_def = $effects->{'points/flow'};
+    my $life_def = $effects->{'points/life'};
+    my $pr_def = $effects->{'render/pointsRender'};
+    my $loop_begin_def = $effects->{'render/loopBegin'};
+    my $loop_end_def = $effects->{'render/loopEnd'};
+    my $mesh_render_def = $effects->{'render/meshRender'};
+
+    for my $shared (qw(global_xyz global_vel global_rgba)) {
+        ok(Math::Fractal::Noisemaker::Iteration::shared_global_texture($flow_def, $shared, 0), "$shared shared in 2.x (flow)");
+        ok(Math::Fractal::Noisemaker::Iteration::shared_global_texture($pr_def, $shared, 0), "$shared shared in 2.x (pointsRender)");
+    }
+    ok(Math::Fractal::Noisemaker::Iteration::shared_global_texture($loop_begin_def, 'global_accum', 0), 'loopBegin shares global_accum in 2.x');
+    ok(Math::Fractal::Noisemaker::Iteration::shared_global_texture($loop_end_def, 'global_accum', 0), 'loopEnd shares global_accum in 2.x');
+    ok(!Math::Fractal::Noisemaker::Iteration::shared_global_texture($flow_def, 'global_accum', 0), 'flow does not share global_accum in 2.x');
+    ok(Math::Fractal::Noisemaker::Iteration::shared_global_texture($mesh_render_def, 'global_mesh0_positions', 0), 'meshRender shares global_mesh0_positions');
+    ok(Math::Fractal::Noisemaker::Iteration::shared_global_texture($mesh_render_def, 'global_mesh0_normals', 0), 'meshRender shares global_mesh0_normals');
+
+    for my $priv (qw(global_flow_base_color global_life_data global_points_trail)) {
+        ok(!Math::Fractal::Noisemaker::Iteration::shared_global_texture($flow_def, $priv, 0), "$priv isolated in 2.x (flow)");
+        ok(!Math::Fractal::Noisemaker::Iteration::shared_global_texture($life_def, $priv, 0), "$priv isolated in 2.x (life)");
+        ok(!Math::Fractal::Noisemaker::Iteration::shared_global_texture($pr_def, $priv, 0), "$priv isolated in 2.x (pointsRender)");
+        ok(Math::Fractal::Noisemaker::Iteration::shared_global_texture($flow_def, $priv, 1), "$priv shared in legacy 1.x");
+    }
+
+    # Admitted Portable v2 user definition without cooperatingGroups must NOT share by coincidental name.
+    my $user_v2_no_groups = Math::Fractal::Noisemaker::Portable::assert_supported_portable_definition(
+        {
+            id => 'user/first', namespace => 'user', func => 'first',
+            format => 'noisemaker-portable-effect', version => 2,
+            textures => { global_accum => { width => 'screen', height => 'screen' } },
+        },
+        'user/first',
+    );
+    for my $name (qw(global_accum global_xyz global_mesh0_positions)) {
+        ok(!Math::Fractal::Noisemaker::Iteration::shared_global_texture($user_v2_no_groups, $name, 0),
+            "admitted v2 user effect without cooperatingGroups isolates $name");
+    }
+    my $user_v2_empty = { %$user_v2_no_groups, cooperatingGroups => [] };
+    ok(!Math::Fractal::Noisemaker::Iteration::shared_global_texture($user_v2_empty, 'global_accum', 0),
+        'explicit empty cooperatingGroups isolates global_accum');
+    my $user_v2_explicit = {
+        %$user_v2_no_groups,
+        cooperatingGroups => [{ group => 'loop', role => 'writer', resources => { global_accum => 'write' } }],
+    };
+    ok(Math::Fractal::Noisemaker::Iteration::shared_global_texture($user_v2_explicit, 'global_accum', 0),
+        'explicit cooperatingGroups shares declared global_accum');
+    ok(!Math::Fractal::Noisemaker::Iteration::shared_global_texture($user_v2_explicit, 'global_xyz', 0),
+        'explicit cooperatingGroups isolates undeclared global_xyz');
+
+    # Native 2.x metadata definitions and unrelated namespaces never infer legacy groups.
+    for my $non_inferred (
+        { namespace => 'filter', func => 'custom', textures => { global_accum => {} } },
+        { namespace => 'render', func => 'v2Loop', loopRole => 'begin', format => 'noisemaker-portable-effect', version => 2 },
+        { namespace => 'points', func => 'v2Flow', tiling => 'none' },
+        { namespace => 'render', func => 'v2Render', loopLevel => 'frame' },
+    ) {
+        ok(!Math::Fractal::Noisemaker::Iteration::shared_global_texture($non_inferred, 'global_accum', 0), 'non-inferred isolates global_accum');
+        ok(!Math::Fractal::Noisemaker::Iteration::shared_global_texture($non_inferred, 'global_xyz', 0), 'non-inferred isolates global_xyz');
+    }
+
+    # Direct runtime storage & scratch isolation check on real flow / pointsRender definitions:
+    my $s_xyz = Math::Fractal::Noisemaker::Surface->new(2, 2);
+    my $s_base1 = Math::Fractal::Noisemaker::Surface->new(2, 2);
+    my $s_base2 = Math::Fractal::Noisemaker::Surface->new(2, 2);
+    my $s_trail1 = Math::Fractal::Noisemaker::Surface->new(4, 4);
+    my $s_trail2 = Math::Fractal::Noisemaker::Surface->new(4, 4);
+    my %group_res;
+    my $st_flow1 = { effect_id => 'points/flow', eff => $flow_def, params => { stateSize => 2 }, attachments => {} };
+    my $st_flow2 = { effect_id => 'points/flow', eff => $flow_def, params => { stateSize => 2 }, attachments => {} };
+    my $st_pr1   = { effect_id => 'render/pointsRender', eff => $pr_def, params => { stateSize => 2 }, attachments => {} };
+    my $st_pr2   = { effect_id => 'render/pointsRender', eff => $pr_def, params => { stateSize => 2 }, attachments => {} };
+
+    Math::Fractal::Noisemaker::Renderer::_ensure_iteration_scratch($st_flow1, {}, 4, 4);
+    Math::Fractal::Noisemaker::Renderer::_ensure_iteration_scratch($st_flow2, {}, 4, 4);
+    Math::Fractal::Noisemaker::Renderer::_ensure_iteration_scratch($st_pr1, {}, 4, 4);
+    Math::Fractal::Noisemaker::Renderer::_ensure_iteration_scratch($st_pr2, {}, 4, 4);
+    ok(defined $st_flow1->{attachments}{global_flow_base_color}, 'flow#1 pre-allocates private global_flow_base_color');
+    ok(defined $st_flow2->{attachments}{global_flow_base_color}, 'flow#2 pre-allocates private global_flow_base_color');
+    isnt("$st_flow1->{attachments}{global_flow_base_color}", "$st_flow2->{attachments}{global_flow_base_color}",
+        'flow#1 and flow#2 hold distinct global_flow_base_color surfaces');
+    ok(defined $st_pr1->{attachments}{global_points_trail}, 'pointsRender#1 pre-allocates private global_points_trail');
+    ok(defined $st_pr2->{attachments}{global_points_trail}, 'pointsRender#2 pre-allocates private global_points_trail');
+    isnt("$st_pr1->{attachments}{global_points_trail}", "$st_pr2->{attachments}{global_points_trail}",
+        'pointsRender#1 and pointsRender#2 hold distinct global_points_trail surfaces');
+
+    Math::Fractal::Noisemaker::Renderer::_store_output('global_xyz', $s_xyz, $st_flow1, \%group_res);
+    Math::Fractal::Noisemaker::Renderer::_store_output('global_flow_base_color', $s_base1, $st_flow1, \%group_res);
+    Math::Fractal::Noisemaker::Renderer::_store_output('global_flow_base_color', $s_base2, $st_flow2, \%group_res);
+    Math::Fractal::Noisemaker::Renderer::_store_output('global_points_trail', $s_trail1, $st_pr1, \%group_res);
+    Math::Fractal::Noisemaker::Renderer::_store_output('global_points_trail', $s_trail2, $st_pr2, \%group_res);
+
+    is($group_res{global_xyz}, $s_xyz, 'shared global_xyz routes to group_resources');
+    ok(!exists $group_res{global_flow_base_color}, 'private global_flow_base_color stays out of group_resources');
+    ok(!exists $group_res{global_points_trail}, 'private global_points_trail stays out of group_resources');
+    is($st_flow1->{attachments}{global_flow_base_color}, $s_base1, 'flow#1 keeps its own global_flow_base_color');
+    is($st_flow2->{attachments}{global_flow_base_color}, $s_base2, 'flow#2 keeps its own global_flow_base_color');
+    is($st_pr1->{attachments}{global_points_trail}, $s_trail1, 'pointsRender#1 keeps its own global_points_trail');
+    is($st_pr2->{attachments}{global_points_trail}, $s_trail2, 'pointsRender#2 keeps its own global_points_trail');
+
+    # End-to-end _run_state_once spy on a real 2.x particle chain (noise -> pointsEmit -> flow -> flow):
+    my @seen_steps;
+    my $orig_step = \&Math::Fractal::Noisemaker::Renderer::_run_state_once;
+    {
+        no warnings 'redefine';
+        local *Math::Fractal::Noisemaker::Renderer::_run_state_once = sub {
+            my ($state, $inputs, $states, $group_resources, %opt) = @_;
+            my $res = $orig_step->($state, $inputs, $states, $group_resources, %opt);
+            push @seen_steps, {
+                effect_id => $state->{effect_id},
+                base      => defined $state->{attachments}{global_flow_base_color} ? "$state->{attachments}{global_flow_base_color}" : undef,
+                group_has_base => exists $group_resources->{global_flow_base_color} ? 1 : 0,
+                group_has_xyz  => exists $group_resources->{global_xyz} ? 1 : 0,
+            } if $opt{iterated};
+            return $res;
+        };
+        my $out = render_dsl(
+            "search synth, render, points\n"
+          . "noise(seed: 1, speed: 0).pointsEmit(stateSize: 64, iterationCount: 1).flow().flow().write(o0)\nrender(o0)",
+            width => 4, height => 4, seed => 1, time => 0.0,
+        );
+        is($out->width, 4, 'rendered width');
+    }
+    is(scalar(@seen_steps), 3, '1 frame x 3 particle steps (pointsEmit, flow#1, flow#2)');
+    ok($seen_steps[1]{group_has_xyz} && $seen_steps[2]{group_has_xyz}, 'both flow steps see shared global_xyz');
+    ok(!$seen_steps[1]{group_has_base} && !$seen_steps[2]{group_has_base}, 'global_flow_base_color never enters group_resources');
+    ok(defined $seen_steps[1]{base} && defined $seen_steps[2]{base}, 'both flow steps produce private global_flow_base_color');
+    isnt($seen_steps[1]{base}, $seen_steps[2]{base}, 'flow#1 and flow#2 keep distinct global_flow_base_color surfaces');
 };
 
 done_testing;
