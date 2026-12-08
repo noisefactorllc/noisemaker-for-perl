@@ -641,6 +641,44 @@ subtest 'portable v2 admission and param aliases' => sub {
         my $ok = eval { Math::Fractal::Noisemaker::Portable::assert_supported_portable_definition($bad, 'synth/bad'); 1 };
         ok(!$ok, 'refused unsupported portable definition');
     }
+
+    my $ok_overlap = {
+        format => 'noisemaker-portable-effect', version => 2,
+        tiling => 'overlap',
+        samplingRadius => {
+            max => [
+                { px => 4, renderScale => JSON::PP::true },
+                { param => 'radius', scale => 1.5, add => 1, min => 0, max => 16, abs => JSON::PP::true, renderScale => JSON::PP::true },
+            ],
+        },
+        loopLevel => 'noise',
+        globals => { radius => { type => 'float', default => 2 } },
+    };
+    is(Math::Fractal::Noisemaker::Portable::assert_supported_portable_definition($ok_overlap, 'user/ok_overlap'), $ok_overlap, 'valid overlap expression admitted');
+    my $ok_none = { format => 'noisemaker-portable-effect', version => 2, tiling => 'none', tilingReason => 'stateful', loopLevel => 'exact' };
+    is(Math::Fractal::Noisemaker::Portable::assert_supported_portable_definition($ok_none, 'user/ok_none'), $ok_none, 'valid tiling none admitted');
+
+    for my $bad_tiling (
+        { tiling => 'seamless' },
+        { tiling => 'overlap' },
+        { tiling => 'overlap', samplingRadius => 1, tilingReason => 'nope' },
+        { tiling => 'overlap', samplingRadius => -1 },
+        { tiling => 'overlap', samplingRadius => {} },
+        { tiling => 'overlap', globals => { r => { type => 'float' } }, samplingRadius => { px => 2, param => 'r' } },
+        { tiling => 'overlap', globals => { r => { type => 'float' } }, samplingRadius => { param => 'missing' } },
+        { tiling => 'overlap', globals => { r => { type => 'float' } }, samplingRadius => { param => 'r', min => 5, max => 2 } },
+        { tiling => 'overlap', samplingRadius => { max => [] } },
+        { tiling => 'exact', samplingRadius => 2 },
+        { tiling => 'exact', tilingReason => 'nope' },
+        { tiling => 'none' },
+        { tiling => 'none', tilingReason => 'stateful', samplingRadius => 1 },
+        { samplingRadius => 1 },
+        { loopLevel => 'frame' },
+    ) {
+        my $def = { format => 'noisemaker-portable-effect', version => 2, %$bad_tiling };
+        my $ok = eval { Math::Fractal::Noisemaker::Portable::assert_supported_portable_definition($def, 'user/bad_tiling'); 1 };
+        ok(!$ok, 'refused invalid tiling/loopLevel definition');
+    }
 };
 
 subtest 'shaders 1x overlays caller user effects without mutating edition' => sub {
@@ -719,8 +757,8 @@ subtest '2x isolates private particle globals per step instance' => sub {
     for my $non_inferred (
         { namespace => 'filter', func => 'custom', textures => { global_accum => {} } },
         { namespace => 'render', func => 'v2Loop', loopRole => 'begin', format => 'noisemaker-portable-effect', version => 2 },
-        { namespace => 'points', func => 'v2Flow', tiling => 'none' },
-        { namespace => 'render', func => 'v2Render', loopLevel => 'frame' },
+        { namespace => 'points', func => 'v2Flow', tiling => 'none', tilingReason => 'stateful' },
+        { namespace => 'render', func => 'v2Render', loopLevel => 'noise' },
     ) {
         ok(!Math::Fractal::Noisemaker::Iteration::shared_global_texture($non_inferred, 'global_accum', 0), 'non-inferred isolates global_accum');
         ok(!Math::Fractal::Noisemaker::Iteration::shared_global_texture($non_inferred, 'global_xyz', 0), 'non-inferred isolates global_xyz');
