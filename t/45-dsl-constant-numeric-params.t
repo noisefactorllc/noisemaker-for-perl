@@ -86,8 +86,9 @@ compile_rejects(
 # --- pass-through behavior stays unchanged ------------------------------------
 
 # A bool, member or palette parameter keeps accepting a non-finite constant,
-# and a let-bound non-finite keeps resolving to the JSON null singleton that
-# render-time validation rejects later (GAP-097, t/40-dsl-nonfinite-params.t).
+# and a let-bound one keeps its exact value too (GAP-097,
+# t/40-dsl-nonfinite-params.t). A float or int parameter rejects it at compile
+# with the value's own type error, as the reference validator does.
 
 compile_ok(
     "search synth\nnoise(ridges: 1 / 0).write(o0)\nrender(o0)",
@@ -98,16 +99,14 @@ compile_ok(
 compile_ok(
     "search synth, filter\nnoise().palette(index: 1 / 0).write(o0)\nrender(o0)",
     'palette parameter passes a non-finite constant through');
-for my $param ('speed', 'brightness') {
-    my $call = $param eq 'speed' ? 'noise(speed: x)' : 'noise().adjust(brightness: x)';
-    my $plan = compile_ok(
-        "search synth, filter\nlet x = 1 / 0\n$call.write(o0)\nrender(o0)",
-        "let-bound null passes the $param parameter through at compile");
-    my ($step) = grep {
-        $_->{kind} eq 'effect' && exists $_->{params}{$param}
-    } map { @{ $_->{steps} } } @{ $plan->{chains} };
-    ok($step, "let-bound null reaches the $param plan entry");
-}
+compile_rejects(
+    "search synth, filter\nlet x = 1 / 0\nnoise().adjust(brightness: x).write(o0)\nrender(o0)",
+    'Parameter "brightness" must be a finite number', 3, 9,
+    'let-bound non-finite float parameter');
+compile_rejects(
+    "search synth, filter\nlet x = 1 / 0\nnoise(speed: x).write(o0)\nrender(o0)",
+    'Parameter "speed" must be an integer', 3, 1,
+    'let-bound non-finite int parameter');
 
 # --- an osc() automation value is not a constant and still compiles -----------
 

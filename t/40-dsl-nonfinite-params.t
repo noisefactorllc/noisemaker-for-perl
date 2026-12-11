@@ -7,24 +7,24 @@ use POSIX ();
 use Scalar::Util qw(blessed);
 
 use JSON::PP ();
-use Math::Fractal::Noisemaker::DSL qw(compile_dsl is_json_null);
+use Math::Fractal::Noisemaker::DSL qw(compile_dsl);
 use Math::Fractal::Noisemaker::Renderer qw(render_dsl render_effect);
 
 # Port of noisemaker-cpu test/dsl-nonfinite-params.test.js: the DSL compiler
-# passes non-finite and JSON-cloned let-bound numeric arguments through
-# bool/member/palette parameter validation, matching the pinned reference
-# compiler. Bool parameters coerce any Number argument with `value !== 0`
-# (non-finite numbers yield true, and the JSON-cloned null coerces true the
-# same way); member and palette parameters pass direct Infinity/-Infinity/NaN
-# through and resolve let-bound ones (and -0) through the JSON clone (null /
-# 0). The direct params-hash API keeps its existing strict validation.
+# passes non-finite numeric arguments through bool/member/palette parameter
+# validation, matching the pinned reference compiler. Bool parameters coerce
+# any Number argument with `value !== 0` (non-finite numbers yield true);
+# member and palette parameters pass direct Infinity/-Infinity/NaN through,
+# and a let-bound one keeps its exact value too. The direct params-hash API
+# keeps its existing strict validation.
 
 # GAP-097. The pinned reference compiler (noisemaker, as recorded in the issue
 # 74 evidence: REF ridges=true / channel=Infinity / channel=null / index=Infinity
-# lines) evaluates a bool parameter from a Number argument with `value !== 0`,
-# passes a direct non-finite Number through member/palette validation, and
-# resolves a `let`-bound non-finite Number to its JSON-serialized form (null,
-# with -0 becoming 0). The port matched float/int handling this way and must
+# lines) evaluates a bool parameter from a Number argument with `value !== 0`
+# and passes a direct non-finite Number through member/palette validation. Its
+# validator clones a `let`-bound value with a structural copy, so a let-bound
+# -0, NaN or infinity keeps its exact value (the earlier JSON round trip turned
+# -0 into 0 and non-finite values into null). The port matches this and must
 # not throw DslError on these arguments either.
 
 my $effects = do {
@@ -36,6 +36,8 @@ my $effects = do {
 
 my $INF = 9**9**9;
 my $NAN = $INF - $INF;
+my $NEG_ZERO = 0.0;
+$NEG_ZERO = -$NEG_ZERO;    # runtime negation keeps the sign bit set
 
 my @NON_FINITE = ('1 / 0', '-1 / 0', '0 / 0');
 my %NUMBER_VALUES = ('1 / 0' => $INF, '-1 / 0' => -$INF, '0 / 0' => $NAN);
@@ -77,11 +79,9 @@ sub port_param {
 
 sub same_value {
     my ($left, $right) = @_;
-    return 1 if is_json_null($left) && is_json_null($right);
     return 0 if defined $left != defined $right;
-    return 0 if is_json_null($left) || is_json_null($right);
     # JS Object.is: NaN equals NaN, and 0 differs from -0. The compiler keeps
-    # plain 0 (the JSON clone of -0) distinguishable from nothing here.
+    # a let-bound -0 distinguishable from plain 0 here.
     return 1 if $left != $left && $right != $right;
     return $left == $right && (POSIX::signbit($left) ? 1 : 0) == (POSIX::signbit($right) ? 1 : 0);
 }
@@ -95,7 +95,7 @@ sub same_value {
             "$case->{label}: 1 / 0 coerces true");
         my $bound = port_param(case_source($case, 1, '0 / 0'), $case->{port_id}, $case->{param});
         ok(same_value(_coerced_bool($case, $bound), 1),
-            "$case->{label}: let x = 0 / 0 (null) coerces true");
+            "$case->{label}: let x = 0 / 0 (NaN) coerces true");
     }
     is(_coerced_bool($CASES[0], port_param('search synth
 noise(ridges: 0).write(o0)
@@ -107,13 +107,12 @@ render(o0)', 'synth/noise', 'ridges')), 1, 'noise(ridges: 2) coerces true');
 
 sub _coerced_bool {
     my ($case, $value) = @_;
-    return 1 if is_json_null($value);
     return undef unless defined $value && !ref $value;
     return $value != 0 ? 1 : 0;
 }
 
 # --- member and palette parameters pass non-finite Numbers through and --------
-# --- JSON-clone let-bound ones ------------------------------------------------
+# --- keep let-bound ones -------------------------------------------------------
 
 {
     for my $value (@NON_FINITE) {
@@ -122,22 +121,22 @@ sub _coerced_bool {
             ok(same_value($direct, $NUMBER_VALUES{$value}),
                 "$case->{label}: direct $value stays " . _describe($NUMBER_VALUES{$value}));
             my $bound = port_param(case_source($case, 1, $value), $case->{port_id}, $case->{param});
-            ok(is_json_null($bound), "$case->{label}: let x = $value resolves to the JSON null")
+            ok(same_value($bound, $NUMBER_VALUES{$value}), "$case->{label}: let x = $value keeps its exact value")
                 or diag('bound source: ' . case_source($case, 1, $value) . "\nbound value: "
                     . (defined $bound ? (ref($bound) || $bound) : 'undef'));
         }
     }
     my $bound_zero_channel = port_param(
         case_source($CASES[2], 1, '-0'), 'filter/channel', 'channel');
-    ok(same_value($bound_zero_channel, 0), 'channel: let x = -0 resolves to 0');
+    ok(same_value($bound_zero_channel, $NEG_ZERO), 'channel: let x = -0 keeps -0');
     my $bound_zero_palette = port_param(
         case_source($CASES[4], 1, '-0'), 'filter/palette', 'index');
-    ok(same_value($bound_zero_palette, 0), 'palette: let x = -0 resolves to 0');
+    ok(same_value($bound_zero_palette, $NEG_ZERO), 'palette: let x = -0 keeps -0');
 }
 
 sub _describe {
     my ($value) = @_;
-    return 'null' if is_json_null($value) || !defined $value;
+    return 'null' if !defined $value;
     return 'NaN' if $value != $value;
     return $value == 0 && POSIX::signbit($value) ? '-0' : 0 + $value;
 }

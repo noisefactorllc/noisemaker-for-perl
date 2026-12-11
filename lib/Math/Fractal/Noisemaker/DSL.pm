@@ -49,26 +49,7 @@ use Math::Fractal::Noisemaker::Automation qw(
 use Math::Fractal::Noisemaker::UintMath qw(fdiv);
 use POSIX ();
 
-our @EXPORT_OK = qw(tokenize_dsl parse_dsl compile_dsl is_json_null _is_number);
-
-# JS JSON.parse(JSON.stringify(value)) maps a `let`-bound non-finite Number to
-# null (-0 to 0). The compiled plan must keep that null distinct from an
-# omitted parameter (which takes the catalog default), so the null value is
-# carried as this singleton; the renderer validates and coerces it as JS null.
-{
-    package Math::Fractal::Noisemaker::DSL::JsonNull;
-    use overload '0+' => sub { 0 }, '""' => sub { 'null' }, fallback => 1;
-}
-
-my $_JSON_NULL;
-sub _json_null {
-    $_JSON_NULL ||= bless \(my $x = 0), 'Math::Fractal::Noisemaker::DSL::JsonNull';
-    return $_JSON_NULL;
-}
-
-sub is_json_null {
-    return defined $_[0] && ref($_[0]) eq 'Math::Fractal::Noisemaker::DSL::JsonNull' ? 1 : 0;
-}
+our @EXPORT_OK = qw(tokenize_dsl parse_dsl compile_dsl _is_number);
 
 my $_UNSUPPORTED_INPUT = bless {}, __PACKAGE__ . '::UnsupportedInput';
 sub _is_unsupported_input { ref($_[0]) eq __PACKAGE__ . '::UnsupportedInput' }
@@ -626,6 +607,17 @@ sub _from_call {
     return { %$inner, namespace => $namespace->{name} };
 }
 
+# JS negation keeps an IEEE zero's sign (+0 -> -0, -0 -> +0); Perl's unary
+# minus on an integer 0 keeps the integer type and loses the sign bit, and
+# every arithmetic path re-integerizes a zero, so a zero round-trips through
+# an NV here.
+sub _js_negate {
+    my ($operand) = @_;
+    return -$operand if $operand != 0;
+    my $negated = -unpack('F', pack('F', $operand));
+    return POSIX::signbit($operand) ? abs($negated) : $negated;
+}
+
 sub parse_value_expression {
     my ($self, $min_precedence) = @_;
     $min_precedence = 0 unless defined $min_precedence;
@@ -661,7 +653,7 @@ sub parse_value_unary {
     if ($self->match('-')) {
         my $operator = $self->previous;
         my $op_loc = _location($operator);
-        return -_to_number($self->parse_value_unary, $op_loc);
+        return _js_negate(_to_number($self->parse_value_unary, $op_loc));
     }
     return $self->parse_value_primary;
 }
@@ -1189,7 +1181,7 @@ sub _evaluate_value {
     if ($kind eq 'unary') {
         my $operand = _evaluate_value($value->{argument}, $bindings);
         _throw('Unary arithmetic requires a number', $value->{loc}) unless _is_number($operand);
-        return $value->{operator} eq '-' ? -$operand : $operand;
+        return $value->{operator} eq '-' ? _js_negate($operand) : $operand;
     }
     if ($kind eq 'binary') {
         my $left  = _evaluate_value($value->{left},  $bindings);
@@ -1356,10 +1348,11 @@ sub _flatten_partial_refs {
     return $refs;
 }
 
-# Mirrors compiler.js resolveArgValue: only a `let`-bound value-binding
-# identifier substitutes its non-finite Number value through the JSON form
-# (null for Infinity/-Infinity/NaN, 0 for -0); every other node keeps the
-# evaluated value, as does a finite non-negative-zero number.
+# Mirrors compiler.js resolveArgValue: a `let`-bound value-binding identifier
+# substitutes its Number value through the reference validator's structural
+# clone, which keeps the value's exact identity (-0, NaN and the infinities
+# included); every other node keeps the evaluated value, as does a finite
+# non-negative-zero number.
 sub _resolve_arg_value {
     my ($node, $bindings, $value) = @_;
     return $value if !defined $value || ref $value || !looks_like_number($value);
@@ -1367,8 +1360,7 @@ sub _resolve_arg_value {
     return $value unless ref $node eq 'HASH' && ($node->{kind} // '') eq 'identifier';
     my $binding = $bindings->{ $node->{name} };
     return $value unless $binding && ($binding->{kind} // '') eq 'value';
-    return 0 if POSIX::signbit($value) && $value == 0;
-    return _json_null();
+    return $value;
 }
 
 sub _resolve_args {
