@@ -1036,7 +1036,8 @@ sub _compile_oscillator {
     my $raw_type = !exists $fields{type} ? 0 : _evaluate_value($fields{type}, $bindings, $depth + 1, $meta);
     if (_is_string_value($raw_type) && $meta->{fromString}) {
         my $base = 'String literal not allowed for osc() type';
-        my $message = (length $raw_type && index($base, $raw_type) < 0) ? "$base: '$raw_type'" : $base;
+        my $label = length $raw_type ? $raw_type : '[String]';
+        my $message = index($base, $label) < 0 ? "$base: '$label'" : $base;
         _throw($message, (ref $fields{type} eq 'HASH' && $fields{type}{loc}) ? $fields{type}{loc} : $loc, 'S001');
     }
     my $is_bool = exists $meta->{fromBool};

@@ -471,6 +471,15 @@ sub dsl_error {
             && "$err" =~ /String literal not allowed for osc\(\) type: 'sine'\n\z/,
             "string literal type rejects with S001: $body");
     }
+    for my $case (
+        ['', "String literal not allowed for osc() type: '[String]'"],
+        ['type', 'String literal not allowed for osc() type'],
+    ) {
+        my ($literal, $tail) = @$case;
+        my $err = eval { $compile->("noise(scaleX: osc(type: \"$literal\")).write(o0)"); 1 } ? undef : $@;
+        ok(defined $err && $err->code eq 'S001' && "$err" =~ /\Q$tail\E\n\z/,
+            "string literal type '$literal' rejects with S001: $tail");
+    }
     my $unknown_kw = eval { $compile->('noise(scaleX: osc(oscKind.sine, foo: 1)).write(o0)'); 1 } ? undef : $@;
     like("$unknown_kw", qr/osc\(\) unknown parameter 'foo'/, 'an unknown osc keyword still rejects');
 }
