@@ -1732,10 +1732,17 @@ sub _compile_chain {
                 # function; the call takes the aliased name (compiler.js).
                 $call = { %$call, name => $binding->{name} };
             }
-            else {
-                _throw("Binding \"$call->{name}\" is not callable", $call->{loc})
-                    unless $binding->{kind} eq 'partial';
+            elsif ($binding->{kind} eq 'partial') {
                 $call = _merge_partial($binding->{call}, $call);
+            }
+            else {
+                # Upstream resolveCall leaves a call alone when the name's symbol
+                # holds a value: the call resolves as an ordinary effect call,
+                # and the value is substituted only in value positions. A name no
+                # effect answers still refuses the call.
+                my $namespaces = $call->{namespace} ? [ $call->{namespace} ] : $search;
+                _throw("Binding \"$call->{name}\" is not callable", $call->{loc})
+                    unless defined _resolve_effect($call->{name}, $namespaces, $effects);
             }
         }
         my $read = $call->{name} eq 'read' || $call->{name} eq 'read3d';
