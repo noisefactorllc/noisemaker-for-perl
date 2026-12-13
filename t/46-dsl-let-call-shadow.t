@@ -25,8 +25,7 @@ sub err_str {
 # value: `let noise = 5` leaves the noise effect callable, and the binding is
 # substituted only in value positions. A callable partial or alias of the same
 # name keeps the merge and rename behaviour. A binding name that answers no
-# effect keeps refusing the call. (Port of test/dsl-let-call-shadow.test.js;
-# the NM_REFERENCE_ROOT authority legs stay in noisemaker-for-cpu's own suite.)
+# effect keeps refusing the call.
 
 my $SHADOW_EFFECT = "search synth, filter\nlet noise = 5\nnoise(scaleX: noise).write(o0)\nrender(o0)";
 my $SHADOW_FILTER = "search synth, filter\nlet invert = 2\nnoise(scaleX: invert).invert().write(o0)\nrender(o0)";
