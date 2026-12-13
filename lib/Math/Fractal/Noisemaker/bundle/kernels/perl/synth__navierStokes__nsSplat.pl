@@ -7,7 +7,7 @@ my $run_pixel = sub {
     my $rt = $ctx->rt;
     my $U = $ctx->uniforms;
     my $g = {};
-    my ($hash11__float, $hash22__vec2, $lum__vec3, $main__void);
+    my ($nm_hash_u32__uint, $nm_hash_uvec2__uvec2, $nm_hash_uvec3__uvec3, $nm_hash_uvec4__uvec4, $nm_pcg3d__uvec3, $nm_hash_to_unorm__uint, $nm_seed_u32__int, $nm_rand_u32__uint_uint, $nm_rand_f32__uint_uint, $nm_lattice_i32__float, $nm_lattice_ivec2__vec2, $nm_lattice_ivec3__vec3, $nm_cell_hash2__ivec2_uint, $nm_cell_hash3__ivec3_uint, $lum__vec3, $main__void);
     my $_retc;
     my $_u_resolution = exists $U->{'resolution'} ? $U->{'resolution'} : $rt->construct(2, 0.0);
     my $_u_seed = exists $U->{'seed'} ? $U->{'seed'} : 0;
@@ -18,15 +18,80 @@ my $run_pixel = sub {
     my $_u_bufTex = $ctx->texture_binding('bufTex');
     my $_u_inputTex = $ctx->texture_binding('inputTex');
     $g->{fragColor} = $rt->construct(4, 0.0);
-    $hash11__float = sub {
-        my ($x) = @_;
-        return $rt->component_wise('fract', $rt->construct(1, $rt->binary('*', $rt->construct(1, $rt->component_wise('sin', $rt->construct(1, $rt->binary('*', $rt->construct(1, $x), $rt->f(12.989800000000001), 1, 'float')))), $rt->f(43758.545299999998), 1, 'float')));
+    $nm_hash_u32__uint = sub {
+        my ($u) = @_;
+        my ($state, $word);
+        $state = $rt->binary('+', $rt->binary('*', $u, $rt->i(747796405), 1, 'uint'), $rt->i(2891336453), 1, 'uint');
+        $word = $rt->binary('*', $rt->binary('^', $rt->binary('>>', $state, $rt->binary('+', $rt->binary('>>', $state, $rt->i(28), 1, 'uint'), $rt->i(4), 1, 'uint'), 1, 'uint'), $state, 1, 'uint'), $rt->i(277803737), 1, 'uint');
+        return $rt->binary('^', $rt->binary('>>', $word, $rt->i(22), 1, 'uint'), $word, 1, 'uint');
     };
-    $hash22__vec2 = sub {
+    $nm_hash_uvec2__uvec2 = sub {
+        my ($v) = @_;
+        $v = $rt->copy($v, 'uint');
+        return $nm_hash_u32__uint->($rt->binary('^', $rt->swizzle($v, 'x'), $nm_hash_u32__uint->($rt->swizzle($v, 'y')), 1, 'uint'));
+    };
+    $nm_hash_uvec3__uvec3 = sub {
+        my ($v) = @_;
+        $v = $rt->copy($v, 'uint');
+        return $nm_hash_u32__uint->($rt->binary('^', $rt->swizzle($v, 'x'), $nm_hash_u32__uint->($rt->binary('^', $rt->swizzle($v, 'y'), $nm_hash_u32__uint->($rt->swizzle($v, 'z')), 1, 'uint')), 1, 'uint'));
+    };
+    $nm_hash_uvec4__uvec4 = sub {
+        my ($v) = @_;
+        $v = $rt->copy($v, 'uint');
+        return $nm_hash_u32__uint->($rt->binary('^', $rt->swizzle($v, 'x'), $nm_hash_u32__uint->($rt->binary('^', $rt->swizzle($v, 'y'), $nm_hash_u32__uint->($rt->binary('^', $rt->swizzle($v, 'z'), $nm_hash_u32__uint->($rt->swizzle($v, 'w')), 1, 'uint')), 1, 'uint')), 1, 'uint'));
+    };
+    $nm_pcg3d__uvec3 = sub {
+        my ($v) = @_;
+        $v = $rt->copy($v, 'uint');
+        scalar do { @{$v} = @{($rt->binary('+', $rt->binary('*', $v, $rt->i(1664525), 3, 'uint'), $rt->i(1013904223), 3, 'uint'))}; $v };
+        $v = $rt->assign_swizzle($v, 'x', $rt->binary('+', $rt->swizzle($v, 'x'), $rt->binary('*', $rt->swizzle($v, 'y'), $rt->swizzle($v, 'z'), 1, 'uint'), 1, 'uint'));
+        $v = $rt->assign_swizzle($v, 'y', $rt->binary('+', $rt->swizzle($v, 'y'), $rt->binary('*', $rt->swizzle($v, 'z'), $rt->swizzle($v, 'x'), 1, 'uint'), 1, 'uint'));
+        $v = $rt->assign_swizzle($v, 'z', $rt->binary('+', $rt->swizzle($v, 'z'), $rt->binary('*', $rt->swizzle($v, 'x'), $rt->swizzle($v, 'y'), 1, 'uint'), 1, 'uint'));
+        scalar do { @{$v} = @{($rt->binary('^', $v, $rt->binary('>>', $v, $rt->i(16), 3, 'uint'), 3, 'uint'))}; $v };
+        $v = $rt->assign_swizzle($v, 'x', $rt->binary('+', $rt->swizzle($v, 'x'), $rt->binary('*', $rt->swizzle($v, 'y'), $rt->swizzle($v, 'z'), 1, 'uint'), 1, 'uint'));
+        $v = $rt->assign_swizzle($v, 'y', $rt->binary('+', $rt->swizzle($v, 'y'), $rt->binary('*', $rt->swizzle($v, 'z'), $rt->swizzle($v, 'x'), 1, 'uint'), 1, 'uint'));
+        $v = $rt->assign_swizzle($v, 'z', $rt->binary('+', $rt->swizzle($v, 'z'), $rt->binary('*', $rt->swizzle($v, 'x'), $rt->swizzle($v, 'y'), 1, 'uint'), 1, 'uint'));
+        return $v;
+    };
+    $nm_hash_to_unorm__uint = sub {
+        my ($h) = @_;
+        return $rt->binary('*', $rt->construct(1, $rt->binary('>>', $h, $rt->i(8), 1, 'uint')), $rt->binary('/', $rt->f(1), $rt->f(16777216), 1, 'float'), 1, 'float');
+    };
+    $nm_seed_u32__int = sub {
+        my ($seed) = @_;
+        return $rt->construct(1, $seed, 'uint');
+    };
+    $nm_rand_u32__uint_uint = sub {
+        my ($seed, $index) = @_;
+        return $nm_hash_uvec2__uvec2->($rt->construct(2, $seed, $index, 'uint'));
+    };
+    $nm_rand_f32__uint_uint = sub {
+        my ($seed, $index) = @_;
+        return $nm_hash_to_unorm__uint->($nm_rand_u32__uint_uint->($seed, $index));
+    };
+    $nm_lattice_i32__float = sub {
+        my ($x) = @_;
+        return $rt->construct(1, $rt->component_wise('floor', $x), 'int');
+    };
+    $nm_lattice_ivec2__vec2 = sub {
         my ($p) = @_;
         $p = $rt->copy($p, 'float');
-        scalar do { @{$p} = map { $rt->f32($_) } @{($rt->construct(2, $rt->dot($p, $rt->construct(2, $rt->f(127.09999999999999), $rt->f(311.69999999999999))), $rt->dot($p, $rt->construct(2, $rt->f(269.5), $rt->f(183.30000000000001)))))}; $p };
-        return $rt->component_wise('fract', $rt->construct(2, $rt->binary('*', $rt->component_wise('sin', $p), $rt->f(43758.545299999998), 2, 'float')));
+        return $rt->construct(2, $rt->component_wise('floor', $p), 'int');
+    };
+    $nm_lattice_ivec3__vec3 = sub {
+        my ($p) = @_;
+        $p = $rt->copy($p, 'float');
+        return $rt->construct(3, $rt->component_wise('floor', $p), 'int');
+    };
+    $nm_cell_hash2__ivec2_uint = sub {
+        my ($cell, $seed) = @_;
+        $cell = $rt->copy($cell, 'int');
+        return $nm_hash_uvec3__uvec3->($rt->construct(3, $rt->construct(1, $rt->swizzle($cell, 'x'), 'uint'), $rt->construct(1, $rt->swizzle($cell, 'y'), 'uint'), $seed, 'uint'));
+    };
+    $nm_cell_hash3__ivec3_uint = sub {
+        my ($cell, $seed) = @_;
+        $cell = $rt->copy($cell, 'int');
+        return $nm_hash_uvec4__uvec4->($rt->construct(4, $rt->construct(1, $rt->swizzle($cell, 'x'), 'uint'), $rt->construct(1, $rt->swizzle($cell, 'y'), 'uint'), $rt->construct(1, $rt->swizzle($cell, 'z'), 'uint'), $seed, 'uint'));
     };
     $lum__vec3 = sub {
         my ($c) = @_;
@@ -34,19 +99,19 @@ my $run_pixel = sub {
         return $rt->binary('+', $rt->binary('+', $rt->binary('*', $rt->f(0.21260000000000001), $rt->swizzle($c, 'r'), 1, 'float'), $rt->binary('*', $rt->f(0.71519999999999995), $rt->swizzle($c, 'g'), 1, 'float'), 1, 'float'), $rt->binary('*', $rt->f(0.0722), $rt->swizzle($c, 'b'), 1, 'float'), 1, 'float');
     };
     $main__void = sub {
-        my ($_for0_first, $bufferEmpty, $c, $d, $dt, $dye, $falloff, $fragCoord, $grad, $i, $iDye, $iForce, $idf, $lc, $lr, $lu, $prev, $r2, $radius, $seedF, $sign, $tangent, $texSize, $texel, $uv, $vel);
+        my ($_for0_first, $baseIdx, $bufferEmpty, $c, $d, $dt, $dye, $falloff, $fragCoord, $grad, $i, $iDye, $iForce, $lc, $lr, $lu, $prev, $r2, $radius, $seedU, $sign, $tangent, $texSize, $texel, $uv, $vel);
         $texSize = $rt->texture_size($_u_bufTex);
         $fragCoord = $rt->swizzle($ctx->{frag_coord}, 'xy');
         $uv = $rt->construct(2, $rt->metal_divide($fragCoord, $rt->construct_raw(2, $rt->construct(2, $texSize))));
         $prev = $rt->texture($_u_bufTex, $uv);
         $bufferEmpty = $rt->binary('==', $rt->swizzle($prev, 'a'), $rt->f(0));
         $dye = $rt->f(0.0);
-        $seedF = $rt->f(0.0);
+        $seedU = 0;
         $vel = $rt->construct(2, 0.0);
         if ((($_u_resetState) || ($bufferEmpty) ? 1 : 0)) {
             $vel = $rt->construct(2, $rt->f(0));
             $dye = $rt->f(0);
-            $seedF = $rt->construct(1, $_u_seed);
+            $seedU = $nm_seed_u32__int->($_u_seed);
             $i = $rt->i(0);
             $_for0_first = 1;
             for my $_for0 (0 .. 1048575) {
@@ -57,10 +122,10 @@ my $run_pixel = sub {
                 if (!($rt->binary('<', $i, $rt->i(9)))) {
                     last;
                 }
-                $idf = $rt->construct(1, $i);
-                $c = $hash22__vec2->($rt->construct(2, $rt->binary('+', $rt->binary('*', $idf, $rt->f(7.3099999999999996), 1, 'float'), $rt->f(1), 1, 'float'), $rt->binary('+', $rt->binary('*', $seedF, $rt->f(13.699999999999999), 1, 'float'), $idf, 1, 'float')));
-                $sign = (($rt->binary('>', $hash11__float->($rt->binary('+', $rt->binary('*', $idf, $rt->f(4.1699999999999999), 1, 'float'), $rt->binary('*', $seedF, $rt->f(5.9000000000000004), 1, 'float'), 1, 'float')), $rt->f(0.5))) ? ($rt->f(1)) : ($rt->unary('-', $rt->f(1))));
-                $radius = $rt->binary('+', $rt->f(0.10000000000000001), $rt->binary('*', $rt->f(0.059999999999999998), $hash11__float->($rt->binary('+', $rt->binary('*', $idf, $rt->f(2.1099999999999999), 1, 'float'), $seedF, 1, 'float')), 1, 'float'), 1, 'float');
+                $baseIdx = $rt->binary('*', $rt->construct(1, $i, 'uint'), $rt->i(4), 1, 'uint');
+                $c = $rt->construct(2, $nm_rand_f32__uint_uint->($seedU, $baseIdx), $nm_rand_f32__uint_uint->($seedU, $rt->binary('+', $baseIdx, $rt->i(1), 1, 'uint')));
+                $sign = (($rt->binary('>', $nm_rand_f32__uint_uint->($seedU, $rt->binary('+', $baseIdx, $rt->i(2), 1, 'uint')), $rt->f(0.5))) ? ($rt->f(1)) : ($rt->unary('-', $rt->f(1))));
+                $radius = $rt->binary('+', $rt->f(0.10000000000000001), $rt->binary('*', $rt->f(0.059999999999999998), $nm_rand_f32__uint_uint->($seedU, $rt->binary('+', $baseIdx, $rt->i(3), 1, 'uint')), 1, 'float'), 1, 'float');
                 $d = $rt->construct(2, $rt->binary('-', $uv, $c, 2, 'float'));
                 $r2 = $rt->dot($d, $d);
                 $falloff = $rt->component_wise('exp', $rt->metal_divide($rt->unary('-', $r2), $rt->binary('*', $rt->binary('*', $rt->f(2), $radius, 1, 'float'), $radius, 1, 'float')));

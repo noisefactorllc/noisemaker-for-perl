@@ -46,6 +46,11 @@ use Math::Fractal::Noisemaker::Automation qw(
     is_finite_number
     MAX_AUTOMATION_DEPTH
 );
+use Math::Fractal::Noisemaker::CameraContract qw(
+    %CAMERA_FIELDS
+    @CAMERA_FIELD_ORDER
+    default_program_camera
+);
 use Math::Fractal::Noisemaker::Legacy1x ();
 
 our @EXPORT_OK = qw(tokenize_dsl parse_dsl compile_dsl);
@@ -378,16 +383,60 @@ sub parse_shaders_directive {
     $self->match(';');
 }
 
+sub is_migration_directive_start {
+    my ($self) = @_;
+    my $token = $self->peek;
+    return 0 unless $token->{type} eq 'identifier' && $token->{lexeme} eq 'migration';
+    my $next = $self->peek(1);
+    return ($next->{lexeme} ne '(' && $next->{lexeme} ne '.') ? 1 : 0;
+}
+
+sub parse_migration_directive {
+    my ($self, $ast) = @_;
+    my $start = $self->{tokens}[ $self->{current} ];
+    $self->{current}++;
+    _throw('Only one migration directive is allowed per program', _location($start))
+        if defined $ast->{migration};
+    if (@{ $ast->{chains} } || @{ $ast->{bindings} } || defined $ast->{render} || defined $ast->{camera_call}) {
+        _throw("'migration' directive must appear before other statements", _location($start));
+    }
+    my $first = $self->peek;
+    if ($first->{type} ne 'number' || $first->{line} != $start->{line}
+        || $first->{lexeme} !~ /\A[0-9]+\z/
+        || (0 + $first->{lexeme}) < 1 || (0 + $first->{lexeme}) > 4294967295) {
+        _throw('The migration revision must be a whole number from 1 to 4294967295', _location($first));
+    }
+    $self->{current}++;
+    my $trailing = $self->peek;
+    if ($trailing->{line} == $start->{line}
+        && $trailing->{type} ne 'eof'
+        && !($trailing->{type} eq 'punctuation' && $trailing->{lexeme} eq ';'))
+    {
+        _throw("Unexpected token '$trailing->{lexeme}' in migration directive", _location($trailing));
+    }
+    $ast->{migration} = 0 + $first->{lexeme};
+    $self->match(';');
+}
+
+sub is_program_camera_start {
+    my ($self) = @_;
+    my $token = $self->peek;
+    return ($token->{type} eq 'identifier' && $token->{lexeme} eq 'camera'
+        && $self->peek(1)->{lexeme} eq '(') ? 1 : 0;
+}
+
 sub parse_program {
     my ($self) = @_;
     my $ast = {
-        kind     => 'DslProgram',
-        search   => [],
-        shaders  => undef,
-        bindings => [],
-        chains   => [],
-        render   => undef,
-        loc      => _location($self->peek),
+        kind        => 'DslProgram',
+        search      => [],
+        shaders     => undef,
+        migration   => undef,
+        camera_call => undef,
+        bindings    => [],
+        chains      => [],
+        render      => undef,
+        loc         => _location($self->peek),
     };
     $self->parse_shaders_directive($ast) if $self->is_shaders_directive_start;
     if ($self->match('search')) {
@@ -403,6 +452,10 @@ sub parse_program {
             $self->parse_shaders_directive($ast);
             next;
         }
+        if ($self->is_migration_directive_start) {
+            $self->parse_migration_directive($ast);
+            next;
+        }
         if ($self->match('let')) {
             my $binding = $self->parse_binding($self->previous);
             # Upstream 9cc041d0: statement order matters. A let's planIndex is the
@@ -410,6 +463,17 @@ sub parse_program {
             # lets declared at or before its own index.
             $binding->{planIndex} = scalar @{ $ast->{chains} };
             push @{ $ast->{bindings} }, $binding;
+        }
+        elsif ($self->is_program_camera_start) {
+            my $call = $self->parse_call;
+            if ($self->is_punctuation('.')) {
+                _throw('camera() is a program statement and cannot be chained', $call->{loc});
+            }
+            _throw('Program may only declare one camera() statement', $call->{loc})
+                if defined $ast->{camera_call};
+            $call->{planIndex} = scalar @{ $ast->{chains} };
+            $ast->{camera_call} = $call;
+            $self->match(';');
         }
         elsif ($self->match('render')) {
             _throw('Program may only declare one render surface', _location($self->previous))
@@ -1000,7 +1064,12 @@ sub _evaluate_value {
     if ($kind eq 'vector') {
         my $components = [map { _evaluate_value($_, $bindings) } @{ $value->{values} }];
         my $width = $value->{width};
-        if (@$components != $width || grep { !_is_number($_) } @$components) {
+        if (@$components != $width) {
+            _throw("vec$width requires $width numeric values", $value->{loc});
+        }
+        for my $item (@$components) {
+            next if _is_number($item);
+            next if $width == 3 && (is_automation_value($item) || _is_unsupported_input($item));
             _throw("vec$width requires $width numeric values", $value->{loc});
         }
         return $components;
@@ -1177,7 +1246,22 @@ sub _normalize_effect_detailed {
             $surfaces{$name} = $marker if defined $marker;
         }
         else {
-            $params{$name} = $arg->{value};
+            my $val = $arg->{value};
+            if (ref $pspec eq 'HASH' && ($pspec->{type} // '') eq 'vec3'
+                && ref $val eq 'ARRAY' && grep { _is_unsupported_input($_) } @$val) {
+                my $def = $pspec->{default};
+                my @fixed;
+                for my $i (0 .. $#$val) {
+                    if (_is_unsupported_input($val->[$i])) {
+                        push @fixed, (ref $def eq 'ARRAY' && $i < @$def) ? $def->[$i] : 0;
+                    }
+                    else {
+                        push @fixed, $val->[$i];
+                    }
+                }
+                $val = \@fixed;
+            }
+            $params{$name} = $val;
         }
     }
     for my $name (@$param_names) {
@@ -1471,6 +1555,116 @@ sub _overlay_user_effects {
     return { %$edition_effects, %user };
 }
 
+sub _f32_dsl { unpack('f', pack('f', $_[0])) }
+
+sub _default_compiled_camera {
+    return { source => 'default', fields => default_program_camera(), bound => [] };
+}
+
+sub _compile_program_camera_call {
+    my ($call, $bindings) = @_;
+    my %kwargs;
+    for my $arg (@{ $call->{args} || [] }) {
+        if (!defined $arg->{name}) {
+            _throw('camera() takes keyword arguments only', $arg->{loc} || $call->{loc});
+        }
+        if (!exists $CAMERA_FIELDS{ $arg->{name} }) {
+            _throw(
+                "camera() has no keyword '$arg->{name}'; valid: " . join(', ', @CAMERA_FIELD_ORDER),
+                $arg->{loc} || $call->{loc},
+            );
+        }
+        $kwargs{ $arg->{name} } = $arg;
+    }
+    my $loc_of = sub {
+        my ($name) = @_;
+        my $arg = $kwargs{$name} or return $call->{loc};
+        my $val = $arg->{value};
+        return (ref $val eq 'HASH' && $val->{loc}) ? $val->{loc} : ($arg->{loc} || $call->{loc});
+    };
+    my $inf = 9**9**9;
+    my $is_finite_num = sub { _is_number($_[0]) && $_[0] == $_[0] && abs($_[0]) != $inf };
+
+    my %fields;
+    my @bound;
+    for my $name (@CAMERA_FIELD_ORDER) {
+        my $spec = $CAMERA_FIELDS{$name};
+        my $arg  = $kwargs{$name};
+        if (!defined $arg) {
+            $fields{$name} = $spec->{type} eq 'vec3' ? [ @{ $spec->{default} } ] : $spec->{default};
+            next;
+        }
+        my $loc = $loc_of->($name);
+        my $value = _evaluate_value($arg->{value}, $bindings);
+        if ($spec->{type} eq 'vec3') {
+            if (_is_unsupported_input($value) || is_automation_value($value)) {
+                _throw("camera() $name takes three components; bind a component, as in vec3(0, osc(), 0)", $loc);
+            }
+            if (ref $value ne 'ARRAY' || @$value != 3) {
+                _throw("$name must contain exactly 3 values", $loc);
+            }
+            my @components;
+            my $has_bound = 0;
+            for my $idx (0 .. 2) {
+                my $comp = $value->[$idx];
+                if (_is_unsupported_input($comp)) {
+                    push @components, $spec->{default}[$idx];
+                }
+                elsif ($is_finite_num->($comp)) {
+                    push @components, 0.0 + $comp;
+                }
+                elsif (is_automation_value($comp)) {
+                    push @components, $comp;
+                    $has_bound = 1;
+                }
+                else {
+                    _throw("$name must contain finite numbers, or osc(), midi() or audio() components", $loc);
+                }
+            }
+            $fields{$name} = \@components;
+            push @bound, $name if $has_bound;
+        }
+        else {
+            if (_is_unsupported_input($value)) {
+                $fields{$name} = $spec->{default};
+                next;
+            }
+            if (is_automation_value($value)) {
+                $fields{$name} = $value;
+                push @bound, $name;
+                next;
+            }
+            if (!$is_finite_num->($value)) {
+                _throw("$name must be a finite number", $loc);
+            }
+            $fields{$name} = 0.0 + $value;
+        }
+    }
+    my %is_bound = map { $_ => 1 } @bound;
+    if (!$is_bound{fov} && !($fields{fov} > 0 && $fields{fov} <= 179)) {
+        _throw('fov must be between 0 and 179 degrees', $loc_of->('fov'));
+    }
+    if (!$is_bound{height} && !($fields{height} > 0)) {
+        _throw('height must be greater than zero', $loc_of->('height'));
+    }
+    if (!$is_bound{near} && !($fields{near} > 0)) {
+        _throw('near must be greater than zero', $loc_of->('near'));
+    }
+    if (!$is_bound{far} && !($fields{far} > 0)) {
+        _throw('far must be greater than zero', $loc_of->('far'));
+    }
+    if (!$is_bound{near} && !$is_bound{far} && !($fields{far} > $fields{near})) {
+        _throw('far must be greater than near', $loc_of->(exists $kwargs{far} ? 'far' : 'near'));
+    }
+    if (!$is_bound{pos} && !$is_bound{target}
+        && _f32_dsl($fields{pos}[0]) == _f32_dsl($fields{target}[0])
+        && _f32_dsl($fields{pos}[1]) == _f32_dsl($fields{target}[1])
+        && _f32_dsl($fields{pos}[2]) == _f32_dsl($fields{target}[2])) {
+        _throw('camera() pos must not equal its target', $loc_of->(exists $kwargs{pos} ? 'pos' : 'target'));
+    }
+    return { source => 'statement', fields => \%fields, bound => \@bound };
+}
+
 sub compile_dsl {
     my ($source, $effects, $options) = @_;
     $options = {} unless defined $options;
@@ -1570,14 +1764,26 @@ sub compile_dsl {
         }
     };
 
+    my $compiled_camera = _default_compiled_camera();
+    my $camera_compiled = 0;
+    my $camera_plan_index = defined $ast->{camera_call} ? ($ast->{camera_call}{planIndex} // 0) : undef;
+
     my @chains;
     for my $chain_index (0 .. $#{ $ast->{chains} }) {
         $declare_through->($chain_index);
         $_PENDING_NAMES = { map { $_->{name} => 1 } @all_bindings[ $next_binding .. $#all_bindings ] };
+        if (defined $camera_plan_index && !$camera_compiled && $camera_plan_index <= $chain_index) {
+            $compiled_camera = _compile_program_camera_call($ast->{camera_call}, \%bindings);
+            $camera_compiled = 1;
+        }
         push @chains, _compile_chain($ast->{chains}[$chain_index], \%bindings, $ast->{search}, $active_effects);
     }
     $_PENDING_NAMES = undef;
     $declare_through->(1e9);
+    if (defined $camera_plan_index && !$camera_compiled) {
+        $compiled_camera = _compile_program_camera_call($ast->{camera_call}, \%bindings);
+        $camera_compiled = 1;
+    }
     $_RESOLVING = undef;
 
     my $last_written;
@@ -1594,6 +1800,8 @@ sub compile_dsl {
     my $plan = {
         search         => [@{ $ast->{search} }],
         shaders        => $ast->{shaders},
+        migration      => $ast->{migration},
+        camera         => $compiled_camera,
         legacy_1x      => defined($ast->{shaders}) ? 1 : 0,
         chains         => \@chains,
         render_surface => $render_surface,

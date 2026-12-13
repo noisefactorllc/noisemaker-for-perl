@@ -360,7 +360,8 @@ for my $eid (@ids) {
             || $oracle_pin->{revision} eq '8da893e14207172d43581805d6b89fe321506f67'
             || $oracle_pin->{revision} eq 'bee1eb78b28820554e621cbae862605f8e31d92e'
             || $oracle_pin->{revision} eq 'f95674e40c2425e093fe243b463b3360af7fed89'
-            || $oracle_pin->{revision} eq '74fba334692bb60dfc05203e46eac10074a24286')
+            || $oracle_pin->{revision} eq '74fba334692bb60dfc05203e46eac10074a24286'
+            || $oracle_pin->{revision} eq '38b5fe1070c2dac2f33094c434f36f75656838fc')
         && $reviewed_grain_seed_time) {
         # The reviewed allowance only counts as a pass with its source-bound
         # capture pair retained: an unreviewed NEAR case must not pass.

@@ -10,7 +10,6 @@ use Math::Fractal::Noisemaker::Transpiler::CDN ();
 use Math::Fractal::Noisemaker::Transpiler::Build ();
 
 my @volume_effects = qw(
-    classicNoisedeck/noise3d
     classicNoisedeck/shapes3d
     filter3d/flow3d
     filter3d/palette3d
@@ -63,7 +62,7 @@ is_deeply(
 my $catalog = meta()->{effects};
 is_deeply(
     $catalog->{'synth/noise'}{paramOrder},
-    [qw(type octaves scaleX scaleY seed wrap ridges loopOffset loopScale speed colorMode)],
+    [qw(type octaves scaleX scaleY seed wrap ridges loopOffset loopScale speed colorMode hueRotation hueRange)],
     'generated metadata retains authoritative positional parameter order',
 );
 my %iterated_volume_order = (
@@ -74,11 +73,11 @@ my %iterated_volume_order = (
     'render/loopBegin' => [qw(alpha intensity iterationCount)],
     'synth3d/cellularAutomata3d' => [qw(
         volumeSize seed ruleIndex neighborMode speed density colorMode
-        resetState source geoSource weight iterationCount
+        resetState seedVol seedGeo weight iterationCount
     )],
     'synth3d/reactionDiffusion3d' => [qw(
         volumeSize seed iterations feed kill rate1 rate2 speed colorMode
-        resetState source geoSource weight iterationCount
+        resetState seedVol seedGeo weight iterationCount
     )],
 );
 for my $effect_id (sort keys %iterated_volume_order) {
@@ -97,11 +96,11 @@ my $eligible;
     $eligible = Math::Fractal::Noisemaker::Transpiler::CDN::eligible_ids();
 }
 my %eligible = map { $_ => 1 } @$eligible;
-is(scalar(@$eligible), 189, 'CDN build selects 170 image effects and 19 volume effects');
+is(scalar(@$eligible), 182, 'CDN build selects 164 image effects and 18 volume effects');
 is_deeply(
     [grep { $eligible{$_} } @volume_effects],
     \@volume_effects,
-    'all 19 volume and loop effects are eligible for generation',
+    'all 18 volume and loop effects are eligible for generation',
 );
 ok(!$eligible{'synth/reactionDiffusion'}, 'previously authored stateful effects remain excluded');
 is_deeply([grep { $eligible{$_} } qw(render/meshLoader render/meshRender synth/roll synth/scope synth/spectrum)],

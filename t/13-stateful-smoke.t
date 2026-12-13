@@ -26,7 +26,7 @@ my $temporal = render_effect(
 );
 is_deeply(
     $temporal->data,
-    [0.199951171875, 0, 0, 1],
+    [0.199951171875, 0.39990234375, 0.599609375, 1],
     'temporal history initialization matches the pinned CPU kernel at two iterations',
 );
 
@@ -133,13 +133,13 @@ for my $case (
 {
     my $inline = render_dsl(
         "search synth, mixer\n"
-            . "reactionDiffusion(zoom: x4).blendMode(tex: cellularAutomata(zoom: x16)).write(o0)\nrender(o0)",
+            . "reactionDiffusion(zoom: x4).blendMode(blendTex: cellularAutomata(zoom: x16)).write(o0)\nrender(o0)",
         width => 4, height => 4, seed => 1, time => 0.25,
     );
     my $flat = render_dsl(
         "search synth, mixer\n"
             . "cellularAutomata(zoom: x16).write(o2)\n"
-            . "reactionDiffusion(zoom: x4).blendMode(tex: read(o2)).write(o0)\nrender(o0)",
+            . "reactionDiffusion(zoom: x4).blendMode(blendTex: read(o2)).write(o0)\nrender(o0)",
         width => 4, height => 4, seed => 1, time => 0.25,
     );
     my $same = @{ $inline->data } == @{ $flat->data }
@@ -162,30 +162,30 @@ sub flat_same {
 
 flat_same(
     "search synth, mixer\n"
-        . "reactionDiffusion(zoom: x4).blendMode(tex: reactionDiffusion(zoom: x16)).write(o0)\nrender(o0)",
+        . "reactionDiffusion(zoom: x4).blendMode(blendTex: reactionDiffusion(zoom: x16)).write(o0)\nrender(o0)",
     "search synth, mixer\n"
         . "reactionDiffusion(zoom: x16).write(o2)\n"
-        . "reactionDiffusion(zoom: x4).blendMode(tex: read(o2)).write(o0)\nrender(o0)",
+        . "reactionDiffusion(zoom: x4).blendMode(blendTex: read(o2)).write(o0)\nrender(o0)",
     'two reactionDiffusion instances keep their own state and zoom',
 );
 
 flat_same(
     "search synth, mixer\n"
-        . "noise(seed: 1).blendMode(tex: reactionDiffusion(zoom: x4)).blendMode(tex: reactionDiffusion(zoom: x16)).write(o0)\nrender(o0)",
+        . "noise(seed: 1).blendMode(blendTex: reactionDiffusion(zoom: x4)).blendMode(blendTex: reactionDiffusion(zoom: x16)).write(o0)\nrender(o0)",
     "search synth, mixer\n"
         . "reactionDiffusion(zoom: x4).write(o2)\n"
         . "reactionDiffusion(zoom: x16).write(o3)\n"
-        . "noise(seed: 1).blendMode(tex: read(o2)).blendMode(tex: read(o3)).write(o0)\nrender(o0)",
+        . "noise(seed: 1).blendMode(blendTex: read(o2)).blendMode(blendTex: read(o3)).write(o0)\nrender(o0)",
     'two reactionDiffusion chain arguments keep their own state',
 );
 
 flat_same(
     "search synth, mixer\n"
-        . "reactionDiffusion(zoom: x4).blendMode(tex: reactionDiffusion()).blendMode(tex: reactionDiffusion(zoom: x16)).write(o0)\nrender(o0)",
+        . "reactionDiffusion(zoom: x4).blendMode(blendTex: reactionDiffusion()).blendMode(blendTex: reactionDiffusion(zoom: x16)).write(o0)\nrender(o0)",
     "search synth, mixer\n"
         . "reactionDiffusion().write(o2)\n"
         . "reactionDiffusion(zoom: x16).write(o3)\n"
-        . "reactionDiffusion(zoom: x4).blendMode(tex: read(o2)).blendMode(tex: read(o3)).write(o0)\nrender(o0)",
+        . "reactionDiffusion(zoom: x4).blendMode(blendTex: read(o2)).blendMode(blendTex: read(o3)).write(o0)\nrender(o0)",
     'repeated state preserves each explicit or default zoom',
 );
 
@@ -200,11 +200,11 @@ flat_same(
 
 flat_same(
     "search synth, mixer\n"
-        . "noise(seed: 1).blendMode(tex: reactionDiffusion(zoom: x4)).blendMode(tex: cellularAutomata(zoom: x16)).write(o0)\nrender(o0)",
+        . "noise(seed: 1).blendMode(blendTex: reactionDiffusion(zoom: x4)).blendMode(blendTex: cellularAutomata(zoom: x16)).write(o0)\nrender(o0)",
     "search synth, mixer\n"
         . "cellularAutomata(zoom: x16).write(o2)\n"
         . "reactionDiffusion(zoom: x4).write(o3)\n"
-        . "noise(seed: 1).blendMode(tex: read(o3)).blendMode(tex: read(o2)).write(o0)\nrender(o0)",
+        . "noise(seed: 1).blendMode(blendTex: read(o3)).blendMode(blendTex: read(o2)).write(o0)\nrender(o0)",
     'mixed stateful chain arguments size from their own zoom',
 );
 

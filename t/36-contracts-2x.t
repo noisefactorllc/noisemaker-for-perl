@@ -713,8 +713,12 @@ subtest '2x isolates private particle globals per step instance' => sub {
 
     for my $shared (qw(global_xyz global_vel global_rgba)) {
         ok(Math::Fractal::Noisemaker::Iteration::shared_global_texture($flow_def, $shared, 0), "$shared shared in 2.x (flow)");
+    }
+    for my $shared (qw(global_xyz global_rgba)) {
         ok(Math::Fractal::Noisemaker::Iteration::shared_global_texture($pr_def, $shared, 0), "$shared shared in 2.x (pointsRender)");
     }
+    ok(!Math::Fractal::Noisemaker::Iteration::shared_global_texture($pr_def, 'global_vel', 0),
+        'global_vel not declared in 2.x pointsRender cooperatingGroups');
     ok(Math::Fractal::Noisemaker::Iteration::shared_global_texture($loop_begin_def, 'global_accum', 0), 'loopBegin shares global_accum in 2.x');
     ok(Math::Fractal::Noisemaker::Iteration::shared_global_texture($loop_end_def, 'global_accum', 0), 'loopEnd shares global_accum in 2.x');
     ok(!Math::Fractal::Noisemaker::Iteration::shared_global_texture($flow_def, 'global_accum', 0), 'flow does not share global_accum in 2.x');
@@ -831,6 +835,69 @@ subtest '2x isolates private particle globals per step instance' => sub {
     ok(!$seen_steps[1]{group_has_base} && !$seen_steps[2]{group_has_base}, 'global_flow_base_color never enters group_resources');
     ok(defined $seen_steps[1]{base} && defined $seen_steps[2]{base}, 'both flow steps produce private global_flow_base_color');
     isnt($seen_steps[1]{base}, $seen_steps[2]{base}, 'flow#1 and flow#2 keep distinct global_flow_base_color surfaces');
+};
+
+subtest '2.x migration directive, program camera, bound vec3 osc, fixed-step time, and MV1 moves' => sub {
+    my $effects = meta()->{effects};
+
+    # migration directive
+    my $mplan = compile_dsl("search synth\nmigration 2\nsolid().write(o0)\nrender(o0)", $effects);
+    is($mplan->{migration}, 2, 'migration directive captured on compiled plan');
+    ok(!eval { compile_dsl("search synth\nmigration 1\nmigration 2\nsolid().write(o0)\nrender(o0)", $effects); 1 },
+        'duplicate migration directive rejected');
+    ok(!eval { compile_dsl("search synth\nmigration 0\nsolid().write(o0)\nrender(o0)", $effects); 1 },
+        'migration 0 rejected');
+
+    # program camera() statement and ViewContext evaluation
+    my $cplan = compile_dsl(
+        "search synth3d, render\ncamera(pos: vec3(0, 1, 4), target: vec3(0, 0, 0), fov: 45)\n"
+      . "noise3d(volumeSize: x16).render3d().write(o0)\nrender(o0)",
+        $effects,
+    );
+    is($cplan->{camera}{source}, 'statement', 'camera source is statement');
+    is_deeply($cplan->{camera}{fields}{pos}, [0, 1, 4], 'camera pos vec3');
+    is($cplan->{camera}{fields}{fov}, 45, 'camera fov');
+    ok(!eval { compile_dsl("search synth\ncamera(position: vec3(0, 1, 4))\nsolid().write(o0)\nrender(o0)", $effects); 1 },
+        'camera() rejects unknown keyword position');
+    my $c_surf = render_dsl(
+        "search synth3d, render\ncamera(pos: vec3(0, 1, 4), target: vec3(0, 0, 0), fov: 45)\n"
+      . "noise3d(volumeSize: 2).render3d().write(o0)\nrender(o0)",
+        width => 4, height => 4, seed => 1, time => 0.25,
+    );
+    is($c_surf->width, 4, 'camera() program renders cleanly');
+
+    # bound vec3(..., osc(), ...)
+    my $vplan = compile_dsl(
+        "search synth, render\nsolid().pointsEmit(stateSize: 64, iterationCount: 1).pointsRender(rotation: vec3(osc(min: 0, max: 90), 0, 0), iterationCount: 1).write(o0)\nrender(o0)",
+        $effects,
+    );
+    my $rot = $vplan->{chains}[0]{steps}[2]{params}{rotation};
+    ok(Math::Fractal::Noisemaker::Automation::is_bound_vector($rot), 'bound vec3 with osc() component compiled');
+    my $resolved = Math::Fractal::Noisemaker::Automation::resolve_automation_uniform(
+        $rot, 0.25, { type => 'vec3', min => 0, max => 360 },
+    );
+    is(scalar(@$resolved), 3, 'bound vec3 resolves to 3-element numeric vector');
+    cmp_ok($resolved->[0], '>=', 0, 'bound vec3 osc component resolved in range');
+
+    # fixed-step iteration_time (2.x vs legacy 1.x)
+    my $t_2x = Math::Fractal::Noisemaker::Iteration::iteration_time(0.25, 3, 0);
+    my $t_1x = Math::Fractal::Noisemaker::Iteration::iteration_time(0.25, 3, 1);
+    cmp_ok(abs($t_2x - (0.25 - 3 / 600)), '<', 1e-12, '2.x iteration_time uses fixed 1/600 step');
+    cmp_ok(abs($t_1x - (0.25 - 3 / 600)), '<', 1e-12, 'legacy 1.x iteration_time wraps onto [0,1)');
+    my $t_wrap = Math::Fractal::Noisemaker::Iteration::iteration_time(0.0, 1, 0);
+    cmp_ok(abs($t_wrap - (1 - 1 / 600)), '<', 1e-12, 'iteration_time wraps negative offsets onto [0,1)');
+
+    # MV1 moved IDs live in filter/* and mixer/* in 2.x; legacy classicNoisedeck/* live in shaders 1
+    for my $moved (qw(filter/cellRefract filter/kaleido filter/refract mixer/coalesce mixer/composite)) {
+        ok(exists $effects->{$moved}, "MV1 canonical 2.x id present: $moved");
+    }
+    for my $old (qw(classicNoisedeck/cellRefract classicNoisedeck/kaleido classicNoisedeck/refract classicNoisedeck/coalesce classicNoisedeck/composite)) {
+        ok(!exists $effects->{$old}, "MV1 legacy classicNoisedeck id absent from 2.x bundle: $old");
+    }
+    my $ed1 = Math::Fractal::Noisemaker::Legacy1x::resolve('1');
+    for my $old (qw(classicNoisedeck/cellRefract classicNoisedeck/kaleido classicNoisedeck/refract classicNoisedeck/coalesce classicNoisedeck/composite)) {
+        ok(exists $ed1->{effects}{$old}, "MV1 legacy classicNoisedeck id preserved under shaders 1: $old");
+    }
 };
 
 done_testing;

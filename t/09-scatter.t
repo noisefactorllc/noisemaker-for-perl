@@ -196,7 +196,7 @@ is_deeply(
         0.5, 0.25, 999,
         { viewMode => 0 },
     ),
-    [0, -0.5, 80, 0, 1],
+    [0, -0.5, 0, 0, 1],
     'flat point projection ignores depth and maps normalized coordinates to clip space',
 );
 

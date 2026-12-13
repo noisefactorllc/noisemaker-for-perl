@@ -7,7 +7,7 @@ my $run_pixel = sub {
     my $rt = $ctx->rt;
     my $U = $ctx->uniforms;
     my $g = {};
-    my ($lum__vec3, $tonemap2__float_vec3_vec3, $rgbToCmyk__vec3, $rotate2D__vec2_float, $boxBlur3__vec2_vec2, $cellSampleFromRuv__vec2_float_vec2, $halftoneCoverage__float_float_float, $roundDotCoverage__vec2_float_float, $main__void);
+    my ($lum__vec3, $tonemap2__float_vec3_vec3, $rgbToCmyk__vec3, $rotate2D__vec2_float, $boxBlur3__vec2_vec2_vec2_ivec2, $cellSampleFromRuv__vec2_float_vec2_vec2_ivec2, $halftoneCoverage__float_float_float, $roundDotCoverage__vec2_float_float, $main__void);
     my $_retc;
     my $_u_MODE = exists $U->{'MODE'} ? $U->{'MODE'} : 0;
     my $_u_PATTERN = exists $U->{'PATTERN'} ? $U->{'PATTERN'} : 0;
@@ -58,11 +58,14 @@ my $run_pixel = sub {
         $si = $rt->component_wise('sin', $a);
         return $rt->construct(2, $rt->matrix_mult($rt->construct(4, $co, $rt->unary('-', $si), $si, $co), $v, 2));
     };
-    $boxBlur3__vec2_vec2 = sub {
-        my ($uv, $texel) = @_;
-        $uv = $rt->copy($uv, 'float');
-        $texel = $rt->copy($texel, 'float');
-        my ($_for0_first, $_for1_first, $o, $sum, $x, $y);
+    $boxBlur3__vec2_vec2_vec2_ivec2 = sub {
+        my ($fullUV, $fullSize, $fullTexel, $maxCoord) = @_;
+        $fullUV = $rt->copy($fullUV, 'float');
+        $fullSize = $rt->copy($fullSize, 'float');
+        $fullTexel = $rt->copy($fullTexel, 'float');
+        $maxCoord = $rt->copy($maxCoord, 'int');
+        my ($_for0_first, $_for1_first, $coord, $o, $offsetI, $sampleUV, $sum, $x, $y);
+        $offsetI = $rt->construct(2, $_u_tileOffset, 'int');
         $sum = $rt->construct(3, $rt->f(0));
         $y = $rt->unary('-', $rt->i(1));
         $_for0_first = 1;
@@ -84,21 +87,25 @@ my $run_pixel = sub {
                 if (!($rt->binary('<=', $x, $rt->i(1)))) {
                     last;
                 }
-                $o = $rt->construct(2, $rt->binary('*', $rt->construct_raw(2, $rt->construct(1, $x), $rt->construct(1, $y)), $texel, 2, 'float'));
-                scalar do { @{$sum} = map { $rt->f32($_) } @{($rt->binary('+', $sum, $rt->swizzle($rt->texture($_u_inputTex, $rt->component_wise('clamp', $rt->binary('+', $uv, $o, 2, 'float'), $rt->f(0), $rt->f(1))), 'rgb'), 3, 'float'))}; $sum };
+                $o = $rt->construct(2, $rt->binary('*', $rt->construct_raw(2, $rt->construct(1, $x), $rt->construct(1, $y)), $fullTexel, 2, 'float'));
+                $sampleUV = $rt->component_wise('clamp', $rt->binary('+', $fullUV, $o, 2, 'float'), $rt->f(0), $rt->f(1));
+                $coord = $rt->component_wise('clamp', $rt->binary('-', $rt->construct(2, $rt->component_wise('floor', $rt->binary('*', $sampleUV, $fullSize, 2, 'float')), 'int'), $offsetI, 2, 'int'), $rt->construct(2, $rt->i(0), 'int'), $maxCoord);
+                scalar do { @{$sum} = map { $rt->f32($_) } @{($rt->binary('+', $sum, $rt->swizzle($rt->texel_fetch($_u_inputTex, $coord, $rt->i(0)), 'rgb'), 3, 'float'))}; $sum };
             }
         }
         return $rt->construct(3, $rt->binary('/', $sum, $rt->f(9), 3, 'float'));
     };
-    $cellSampleFromRuv__vec2_float_vec2 = sub {
-        my ($ruv, $angleDeg, $texel) = @_;
+    $cellSampleFromRuv__vec2_float_vec2_vec2_ivec2 = sub {
+        my ($ruv, $angleDeg, $fullSize, $fullTexel, $maxCoord) = @_;
         $ruv = $rt->copy($ruv, 'float');
-        $texel = $rt->copy($texel, 'float');
+        $fullSize = $rt->copy($fullSize, 'float');
+        $fullTexel = $rt->copy($fullTexel, 'float');
+        $maxCoord = $rt->copy($maxCoord, 'int');
         my ($cellCenterGc, $cellId, $cellUV);
         $cellId = $rt->construct(2, $rt->binary('+', $rt->component_wise('floor', $ruv), $rt->f(0.5), 2, 'float'));
         $cellCenterGc = $rotate2D__vec2_float->($rt->construct(2, $rt->binary('*', $cellId, $_u_frequency, 2, 'float')), $rt->unary('-', $angleDeg));
-        $cellUV = $rt->component_wise('clamp', $rt->metal_divide($rt->binary('-', $cellCenterGc, $_u_tileOffset, 2, 'float'), $_u_resolution), $rt->f(0), $rt->f(1));
-        return $boxBlur3__vec2_vec2->($cellUV, $texel);
+        $cellUV = $rt->component_wise('clamp', $rt->binary('/', $cellCenterGc, $fullSize, 2, 'float'), $rt->f(0), $rt->f(1));
+        return $boxBlur3__vec2_vec2_vec2_ivec2->($cellUV, $fullSize, $fullTexel, $maxCoord);
     };
     $halftoneCoverage__float_float_float = sub {
         my ($d, $value, $sharpnessPct) = @_;
@@ -124,11 +131,13 @@ my $run_pixel = sub {
         return $rt->binary('*', $rt->binary('-', $rt->f(1), $rt->component_wise('smoothstep', $rt->unary('-', $centerAA), $centerAA, $rt->binary('-', $centerDistance, $inkRadius, 1, 'float')), 1, 'float'), $resolvedInk, 1, 'float');
     };
     $main__void = sub {
-        my ($alpha, $center, $d, $dotOffset, $globalCoord, $ink, $inkC, $inkK, $inkM, $inkY, $off, $rd, $ruv, $ruvC, $ruvK, $ruvM, $ruvY, $screened, $texel, $uv, $valC, $valK, $valM, $valY, $value);
+        my ($alpha, $center, $d, $dotOffset, $fullSize, $fullTexel, $globalCoord, $ink, $inkC, $inkK, $inkM, $inkY, $maxCoord, $off, $rd, $ruv, $ruvC, $ruvK, $ruvM, $ruvY, $screened, $texDims, $valC, $valK, $valM, $valY, $value);
+        $texDims = $rt->texture_size($_u_inputTex);
+        $maxCoord = $rt->binary('-', $texDims, $rt->construct(2, $rt->i(1), 'int'), 2, 'int');
+        $fullSize = $rt->construct(2, (($rt->binary('>', $rt->swizzle($_u_fullResolution, 'x'), $rt->f(0))) ? ($_u_fullResolution) : ($rt->construct(2, $texDims))));
+        $fullTexel = $rt->construct(2, $rt->metal_divide($rt->f(1), $fullSize));
         $globalCoord = $rt->construct(2, $rt->binary('+', $rt->swizzle($ctx->{frag_coord}, 'xy'), $_u_tileOffset, 2, 'float'));
-        $uv = $rt->construct(2, $rt->metal_divide($rt->swizzle($ctx->{frag_coord}, 'xy'), $_u_resolution));
-        $texel = $rt->construct(2, $rt->metal_divide($rt->f(1), $_u_resolution));
-        $alpha = $rt->swizzle($rt->texture($_u_inputTex, $uv), 'a');
+        $alpha = $rt->swizzle($rt->texel_fetch($_u_inputTex, $rt->component_wise('clamp', $rt->construct(2, $rt->swizzle($ctx->{frag_coord}, 'xy'), 'int'), $rt->construct(2, $rt->i(0), 'int'), $maxCoord), $rt->i(0)), 'a');
         $d = $rt->f(0.0);
         $dotOffset = $rt->construct(2, 0.0);
         $inkC = $rt->f(0.0);
@@ -150,10 +159,10 @@ my $run_pixel = sub {
             $ruvM = $rt->construct(2, $rt->metal_divide($rotate2D__vec2_float->($globalCoord, $_u_magentaAngle), $_u_frequency));
             $ruvY = $rt->construct(2, $rt->metal_divide($rotate2D__vec2_float->($globalCoord, $_u_yellowAngle), $_u_frequency));
             $ruvK = $rt->construct(2, $rt->metal_divide($rotate2D__vec2_float->($globalCoord, $_u_blackAngle), $_u_frequency));
-            $valC = $rt->swizzle($rgbToCmyk__vec3->($cellSampleFromRuv__vec2_float_vec2->($ruvC, $_u_cyanAngle, $texel)), 'r');
-            $valM = $rt->swizzle($rgbToCmyk__vec3->($cellSampleFromRuv__vec2_float_vec2->($ruvM, $_u_magentaAngle, $texel)), 'g');
-            $valY = $rt->swizzle($rgbToCmyk__vec3->($cellSampleFromRuv__vec2_float_vec2->($ruvY, $_u_yellowAngle, $texel)), 'b');
-            $valK = $rt->swizzle($rgbToCmyk__vec3->($cellSampleFromRuv__vec2_float_vec2->($ruvK, $_u_blackAngle, $texel)), 'a');
+            $valC = $rt->swizzle($rgbToCmyk__vec3->($cellSampleFromRuv__vec2_float_vec2_vec2_ivec2->($ruvC, $_u_cyanAngle, $fullSize, $fullTexel, $maxCoord)), 'r');
+            $valM = $rt->swizzle($rgbToCmyk__vec3->($cellSampleFromRuv__vec2_float_vec2_vec2_ivec2->($ruvM, $_u_magentaAngle, $fullSize, $fullTexel, $maxCoord)), 'g');
+            $valY = $rt->swizzle($rgbToCmyk__vec3->($cellSampleFromRuv__vec2_float_vec2_vec2_ivec2->($ruvY, $_u_yellowAngle, $fullSize, $fullTexel, $maxCoord)), 'b');
+            $valK = $rt->swizzle($rgbToCmyk__vec3->($cellSampleFromRuv__vec2_float_vec2_vec2_ivec2->($ruvK, $_u_blackAngle, $fullSize, $fullTexel, $maxCoord)), 'a');
             $inkC = $roundDotCoverage__vec2_float_float->($rt->construct(2, $rt->binary('-', $rt->component_wise('fract', $ruvC), $rt->f(0.5), 2, 'float')), $valC, $_u_sharpness);
             $inkM = $roundDotCoverage__vec2_float_float->($rt->construct(2, $rt->binary('-', $rt->component_wise('fract', $ruvM), $rt->f(0.5), 2, 'float')), $valM, $_u_sharpness);
             $inkY = $roundDotCoverage__vec2_float_float->($rt->construct(2, $rt->binary('-', $rt->component_wise('fract', $ruvY), $rt->f(0.5), 2, 'float')), $valY, $_u_sharpness);
@@ -170,13 +179,13 @@ my $run_pixel = sub {
             $rd = $rt->f(0.0);
             $ruv = $rt->construct(2, 0.0);
             if ($rt->binary('==', $_u_PATTERN, $rt->i(2))) {
-                $center = $rt->construct(2, $rt->binary('*', $_u_fullResolution, $rt->f(0.5), 2, 'float'));
-                $value = $rt->binary('-', $rt->f(1), $lum__vec3->($boxBlur3__vec2_vec2->($uv, $texel)), 1, 'float');
+                $center = $rt->construct(2, $rt->binary('*', $fullSize, $rt->f(0.5), 2, 'float'));
+                $value = $rt->binary('-', $rt->f(1), $lum__vec3->($boxBlur3__vec2_vec2_vec2_ivec2->($rt->construct(2, $rt->metal_divide($globalCoord, $fullSize)), $fullSize, $fullTexel, $maxCoord)), 1, 'float');
                 $rd = $rt->metal_divide($rt->length($rt->binary('-', $globalCoord, $center, 2, 'float')), $_u_frequency);
                 $d = $rt->component_wise('abs', $rt->binary('-', $rt->component_wise('fract', $rd), $rt->f(0.5), 1, 'float'));
             } else {
                 $ruv = $rt->construct(2, $rt->metal_divide($rotate2D__vec2_float->($globalCoord, $_u_monoAngle), $_u_frequency));
-                $value = $rt->binary('-', $rt->f(1), $lum__vec3->($cellSampleFromRuv__vec2_float_vec2->($ruv, $_u_monoAngle, $texel)), 1, 'float');
+                $value = $rt->binary('-', $rt->f(1), $lum__vec3->($cellSampleFromRuv__vec2_float_vec2_vec2_ivec2->($ruv, $_u_monoAngle, $fullSize, $fullTexel, $maxCoord)), 1, 'float');
                 $off = $rt->construct(2, $rt->binary('-', $rt->component_wise('fract', $ruv), $rt->f(0.5), 2, 'float'));
                 scalar do { @{$dotOffset} = map { $rt->f32($_) } @{($off)}; $dotOffset };
                 if ($rt->binary('==', $_u_PATTERN, $rt->i(1))) {

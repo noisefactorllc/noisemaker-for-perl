@@ -7,7 +7,7 @@ my $run_pixel = sub {
     my $rt = $ctx->rt;
     my $U = $ctx->uniforms;
     my $g = {};
-    my ($selectedDiffuse__vec2, $spawnColor__vec2, $baseColor__ivec2_vec4_vec2, $keptBaseColor__vec4, $hash_uint_lcg__uint, $hash__uint, $hash2__uint, $hashFloat__float, $noise2D__vec2, $wrapPosition__vec2_vec2, $limitVec__vec2_float, $setMag__vec2_float, $getGridCell__vec2_vec2, $main__void);
+    my ($selectedDiffuse__vec2, $baseColor__ivec2_vec4_float, $keptBaseColor__vec4, $hash_uint_lcg__uint, $hash__uint, $hash2__uint, $hashFloat__float, $noise2D__vec2, $wrapPosition__vec2_vec2, $limitVec__vec2_float, $setMag__vec2_float, $getGridCell__vec2_vec2, $main__void);
     my $_retc;
     my $_u_resolution = exists $U->{'resolution'} ? $U->{'resolution'} : $rt->construct(2, 0.0);
     my $_u_time = exists $U->{'time'} ? $U->{'time'} : $rt->f(0.0);
@@ -24,7 +24,6 @@ my $run_pixel = sub {
     my $_u_xyzTex = $ctx->texture_binding('xyzTex');
     my $_u_velTex = $ctx->texture_binding('velTex');
     my $_u_rgbaTex = $ctx->texture_binding('rgbaTex');
-    my $_u_inputTex = $ctx->texture_binding('inputTex');
     my $_u_diffuseTex = $ctx->texture_binding('diffuseTex');
     my $_u_diffuseActive = exists $U->{'diffuseActive'} ? $U->{'diffuseActive'} : $rt->f(0.0);
     my $_u_baseColorTex = $ctx->texture_binding('baseColorTex');
@@ -41,26 +40,16 @@ my $run_pixel = sub {
         $pixel = $rt->component_wise('clamp', $rt->construct(2, $rt->construct(2, $rt->binary('*', $rt->component_wise('clamp', $uv, $rt->construct(2, $rt->f(0)), $rt->construct(2, $rt->f(0.99999899999999997))), $rt->construct(2, $size), 2, 'float')), 'int'), $rt->construct(2, $rt->i(0), 'int'), $rt->binary('-', $size, $rt->i(1), 2, 'int'));
         return $rt->texel_fetch($_u_diffuseTex, $pixel, $rt->i(0));
     };
-    $spawnColor__vec2 = sub {
-        my ($pos) = @_;
-        $pos = $rt->copy($pos, 'float');
-        my ($dims, $sampled);
-        $dims = $rt->texture_size($_u_inputTex);
-        $sampled = $rt->texel_fetch($_u_inputTex, $rt->construct(2, $rt->binary('*', $pos, $rt->construct_raw(2, $rt->construct(2, $dims)), 2, 'float'), 'int'), $rt->i(0));
-        return $rt->construct(4, (($rt->binary('>', $rt->swizzle($sampled, 'a'), $rt->f(0))) ? ($sampled) : ($rt->construct(4, $rt->f(1)))));
-    };
-    $baseColor__ivec2_vec4_vec2 = sub {
-        my ($coord, $rgba, $pos) = @_;
+    $baseColor__ivec2_vec4_float = sub {
+        my ($coord, $rgba, $alive) = @_;
         $coord = $rt->copy($coord, 'int');
         $rgba = $rt->copy($rgba, 'float');
-        $pos = $rt->copy($pos, 'float');
-        my ($kept, $spawnDelta);
-        $kept = $rt->texel_fetch($_u_baseColorTex, $coord, $rt->i(0));
-        if ($rt->binary('==', $rt->swizzle($kept, 'a'), $rt->f(0))) {
+        my ($kept);
+        if ($rt->binary('>', $alive, $rt->f(1.5))) {
             return $rgba;
         }
-        $spawnDelta = $rt->component_wise('abs', $rt->construct(4, $rt->binary('-', $rt->component_wise('round', $rt->binary('*', $rgba, $rt->f(255), 4, 'float')), $rt->component_wise('round', $rt->construct(4, $rt->binary('*', $rt->component_wise('clamp', $spawnColor__vec2->($pos), $rt->f(0), $rt->f(1)), $rt->f(255), 4, 'float'))), 4, 'float')));
-        return $rt->construct(4, (($rt->component_wise('all', $rt->component_wise('lessThanEqual', $spawnDelta, $rt->construct(4, $rt->f(1))))) ? ($rgba) : ($kept)));
+        $kept = $rt->texel_fetch($_u_baseColorTex, $coord, $rt->i(0));
+        return $rt->construct(4, (($rt->binary('==', $rt->swizzle($kept, 'a'), $rt->f(0))) ? ($rgba) : ($kept)));
     };
     $keptBaseColor__vec4 = sub {
         my ($base) = @_;
@@ -137,7 +126,7 @@ my $run_pixel = sub {
         $xyz = $rt->texel_fetch($_u_xyzTex, $coord, $rt->i(0));
         $vel = $rt->texel_fetch($_u_velTex, $coord, $rt->i(0));
         $rgba = $rt->texel_fetch($_u_rgbaTex, $coord, $rt->i(0));
-        $base = $baseColor__ivec2_vec4_vec2->($coord, $rgba, $rt->swizzle($xyz, 'xy'));
+        $base = $baseColor__ivec2_vec4_float->($coord, $rgba, $rt->swizzle($xyz, 'w'));
         $px = $rt->swizzle($xyz, 'x');
         $py = $rt->swizzle($xyz, 'y');
         $alive = $rt->swizzle($xyz, 'w');
@@ -334,7 +323,7 @@ my $run_pixel = sub {
         $age = $rt->binary('+', $age, $rt->f(0.016), 1, 'float');
         $newPx = $rt->metal_divide($rt->swizzle($pos, 'x'), $rt->swizzle($_u_resolution, 'x'));
         $newPy = $rt->metal_divide($rt->swizzle($pos, 'y'), $rt->swizzle($_u_resolution, 'y'));
-        scalar do { @{$g->{outXYZ}} = map { $rt->f32($_) } @{($rt->construct(4, $newPx, $newPy, $rt->swizzle($xyz, 'z'), $rt->f(1)))}; $g->{outXYZ} };
+        scalar do { @{$g->{outXYZ}} = map { $rt->f32($_) } @{($rt->construct(4, $newPx, $newPy, $rt->swizzle($xyz, 'z'), $alive))}; $g->{outXYZ} };
         scalar do { @{$g->{outVel}} = map { $rt->f32($_) } @{($rt->construct(4, $velocity, $age, $seed))}; $g->{outVel} };
         scalar do { @{$g->{outRGBA}} = map { $rt->f32($_) } @{((($rt->binary('>', $_u_diffuseActive, $rt->f(0.5))) ? ($selectedDiffuse__vec2->($rt->swizzle($g->{outXYZ}, 'xy'))) : ($base)))}; $g->{outRGBA} };
         scalar do { @{$g->{outBaseColor}} = map { $rt->f32($_) } @{($keptBaseColor__vec4->($base))}; $g->{outBaseColor} };

@@ -22,7 +22,14 @@ use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 use Math::Fractal::Noisemaker::CpuFrameExportAdapter;
 use Math::Fractal::Noisemaker::Automation qw(
     is_automation_value
+    is_bound_value
+    is_bound_vector
     resolve_automation_uniform
+);
+use Math::Fractal::Noisemaker::ViewContext qw(
+    default_view_bindings
+    evaluate_program_view_globals
+    normalize_view_bindings
 );
 use Math::Fractal::Noisemaker::DSL qw(compile_dsl);
 use Math::Fractal::Noisemaker::ExternalInput qw(external_data_surface empty_mesh_data);
@@ -35,9 +42,31 @@ use Math::Fractal::Noisemaker::Iteration qw(
     group_owner_state_size
     is_particle_state_name
     iteration_delta_time
+    iteration_time
     shared_global_texture
     wrap01
 );
+
+my %RADIAN_ROTATION_RENDERERS = map { $_ => 1 } qw(
+    render/renderLandscape3d
+    render/pointsRender
+    render/pointsBillboardRender
+);
+my $DEG_TO_RAD = 3.141592653589793 / 180.0;
+
+sub _with_rotation_radians {
+    my ($effect_id, $uniforms) = @_;
+    return $uniforms unless defined $effect_id && $RADIAN_ROTATION_RENDERERS{$effect_id};
+    my $degrees = $uniforms->{rotation};
+    return $uniforms unless defined $degrees;
+    if (!ref $degrees && looks_like_number($degrees)) {
+        $uniforms->{rotation} = f32(($degrees + 0.0) * $DEG_TO_RAD);
+    }
+    elsif (ref $degrees eq 'ARRAY') {
+        $uniforms->{rotation} = [ map { f32(($_ + 0.0) * $DEG_TO_RAD) } @$degrees ];
+    }
+    return $uniforms;
+}
 use Math::Fractal::Noisemaker::PassRunner qw(run_pass run_pass_deriv run_pass_mrt);
 use Math::Fractal::Noisemaker::Runtime;
 use Math::Fractal::Noisemaker::Surface;
@@ -167,6 +196,9 @@ sub _coerce {
         return [map { f32($_) } @components[0 .. 2]];
     }
     if ($t eq 'vec2' || $t eq 'vec3' || $t eq 'vec4' || $t eq 'mat3') {
+        if ($t eq 'vec3' && is_bound_vector($value)) {
+            return [map { is_automation_value($_) ? $_ : f32($_) } @$value];
+        }
         if (defined $value && !ref $value) {    # CLI --param: "0.1,0.2,0.3"
             $value = [map { 0 + $_ } split /,/, $value];
         }
@@ -285,7 +317,7 @@ sub _resolve_effect_automation {
     my ($eff, $params, $time) = @_;
     my $has_automation = 0;
     for my $value (values %$params) {
-        if (is_automation_value($value)) { $has_automation = 1; last }
+        if (is_bound_value($value)) { $has_automation = 1; last }
     }
     return undef unless $has_automation;
     my $specs = ($eff || {})->{params} || {};
@@ -294,9 +326,13 @@ sub _resolve_effect_automation {
         my $value = $params->{$name};
         my $spec  = $specs->{$name};
         my $type  = ref $spec eq 'HASH' ? ($spec->{type} || '') : '';
-        if ($type eq 'float' || $type eq 'int') {
+        if (is_automation_value($value) && ($type eq 'float' || $type eq 'int')) {
             my $resolved = resolve_automation_uniform($value, $time, _automation_param_spec($spec));
             $resolved{$name} = $type eq 'float' && !ref $resolved ? f32($resolved) : $resolved;
+        }
+        elsif (is_bound_vector($value) && ($type eq 'vec2' || $type eq 'vec3' || $type eq 'vec4')) {
+            my $resolved = resolve_automation_uniform($value, $time, _automation_param_spec($spec));
+            $resolved{$name} = ref $resolved eq 'ARRAY' ? [ map { f32($_) } @$resolved ] : $resolved;
         }
         else {
             $resolved{$name} = $value;
@@ -411,7 +447,7 @@ sub _validate_parameters {
             my $items = ref $value ? $value : [split /,/, $value, -1];
             $bad->("expected $length finite components")
                 unless ref $items eq 'ARRAY' && @$items == $length
-                    && !grep { !_finite_number($_) } @$items;
+                    && !grep { !(_finite_number($_) || ($type eq 'vec3' && is_automation_value($_))) } @$items;
         }
         elsif ($type eq 'string') {
             $bad->('expected a string') if ref $value;
@@ -456,7 +492,7 @@ sub _remap_uniform_data {
 
 # Match the reference engine's createCanonicalBindings.
 sub _canonical_uniforms {
-    my ($width, $height, $time, $seed, $effect_uniforms, $frame, $delta_time, $full_width, $full_height) = @_;
+    my ($width, $height, $time, $seed, $effect_uniforms, $frame, $delta_time, $full_width, $full_height, $view_globals) = @_;
     $frame = 0 unless defined $frame;
     $delta_time = 0 unless defined $delta_time;
     $full_width = $width unless defined $full_width;
@@ -469,6 +505,9 @@ sub _canonical_uniforms {
     # full image's aspect and dimensions, otherwise the render's own.
     my $aspect_value = $full_width / $full_height;
     my $aspect = f32($aspect_value);
+    my $resolved_view = defined $view_globals
+        ? normalize_view_bindings($view_globals)
+        : default_view_bindings($width, $height, undef, undef);
     my %u = (
         renderScale => f32(1.0),
         speed       => 0,
@@ -492,6 +531,7 @@ sub _canonical_uniforms {
         globalTime     => f32($time),
         deltaTime      => f32($delta_time),
         frame          => int($frame),
+        %$resolved_view,
     );
     return \%u;
 }
@@ -628,16 +668,17 @@ sub _format_for {
 # when no group owner supplies a stateSize (cpu's PARTICLE_STATE_FALLBACK_SIZE).
 my $PARTICLE_STATE_FALLBACK_SIZE = 256;
 
-# A texture dimension spec reading the group's shared `stateSize` through the
-# `inherit: true` flag (cpu's declaresInheritedStateSizeTextures): it resolves
-# against the scope's stateSize and never the behavior's own default over it.
+# The particle emitter owns global_xyz and its own stateSize. Downstream
+# particle effects always inherit `stateSize` from the group owner (2.x omits
+# redundant `inherit: true`, while legacy 1.x definitions may set it).
 sub _declares_inherited_state_size_textures {
     my ($eff) = @_;
-    for my $texture (values %{ $eff->{textures} || {} }) {
+    my $textures = $eff->{textures} || {};
+    return 0 if exists $textures->{global_xyz};
+    for my $texture (values %$textures) {
         next unless ref $texture eq 'HASH';
         for my $spec (@{ $texture}{ qw(width height) }) {
-            return 1 if ref $spec eq 'HASH' && $spec->{inherit}
-                && ($spec->{inherit} eq '1' || $spec->{inherit} == 1)
+            return 1 if ref $spec eq 'HASH'
                 && defined $spec->{param} && $spec->{param} eq 'stateSize';
         }
     }
@@ -800,7 +841,7 @@ sub _repeat_count {
 }
 
 sub _pass_uniforms {
-    my ($pass, $base, $params) = @_;
+    my ($pass, $base, $params, $effect_id) = @_;
     my %uniforms = %$base;
     for my $name (sort keys %{ $pass->{uniforms} || {} }) {
         my $source = $pass->{uniforms}{$name};
@@ -814,7 +855,10 @@ sub _pass_uniforms {
             $uniforms{$name} = $source;
         }
     }
-    return \%uniforms;
+    for my $name (sort keys %{ $pass->{defines} || {} }) {
+        $uniforms{$name} = $pass->{defines}{$name};
+    }
+    return _with_rotation_radians($effect_id, \%uniforms);
 }
 
 sub _initialize_overlay {
@@ -955,7 +999,7 @@ sub _run_state_once {
     _ensure_consumed_scratch($state, \%effective_inputs, $width, $height);
     my $uniforms = _canonical_uniforms(
         $width, $height, $time, $seed, $effect_uniforms,
-        $opt{frame}, $opt{delta_time}, $width, $height,
+        $opt{frame}, $opt{delta_time}, $width, $height, $opt{view_globals},
     );
     $uniforms->{data} = _remap_uniform_data($uniforms, $width, $height)
         if $state->{effect_id} eq 'synth/remap';
@@ -985,7 +1029,10 @@ sub _run_state_once {
             for my $sampler (sort keys %{ $pass->{inputs} || {} }) {
                 my $source = $pass->{inputs}{$sampler};
                 my $surface;
-                if (_is_shared_group_resource($state->{eff}, $source)) {
+                if (defined $source && exists $external_textures{$source}) {
+                    $surface = $external_textures{$source};
+                }
+                elsif (_is_shared_group_resource($state->{eff}, $source)) {
                     $surface = $source eq 'global_accum'
                         ? $group_resources->{$source}
                         : _resolve_particle_input($source, $state, $states, $group_resources, $width, $height);
@@ -1031,7 +1078,7 @@ sub _run_state_once {
                 die "$state->{effect_id} pass '$pass->{name}' MRT destinations must share dimensions\n"
                     if $destination->width != $dest_width || $destination->height != $dest_height;
             }
-            my $pass_uniforms = _pass_uniforms($pass, $uniforms, $state->{params});
+            my $pass_uniforms = _pass_uniforms($pass, $uniforms, $state->{params}, $state->{effect_id});
             # The oracle binds resolution from the destination but keeps
             # aspectRatio/aspect/aspectInv/invFullResolution canonical (the
             # full image's aspect and dimensions), so only resolution moves.
@@ -1198,6 +1245,9 @@ sub render_effect {
     my $state = _prepare_state($step, $width, $height, $seed, undef, $input_bundle, $time);
     my @states = ($state);
     my %group_resources;
+    my $legacy_1x = defined $opt{legacy_1x}
+        ? ($opt{legacy_1x} ? 1 : 0)
+        : (defined $Math::Fractal::Noisemaker::Legacy1x::CURRENT_EDITION ? 1 : 0);
     if (!$state->{eff}{iterated}) {
         return _run_state_once(
             $state, $inputs, \@states, \%group_resources,
@@ -1207,19 +1257,25 @@ sub render_effect {
             iterated => 0, input_bundle => $input_bundle,
             input_was_bundle => $input_was_bundle,
             external_inputs => $opt{external_inputs},
+            view_globals => $opt{view_globals},
         );
     }
     my $count = _group_iteration_count($state);
     return _zero_iteration_output($input_value, $width, $height, $state) unless $count > 0;
     my $result;
     for my $index (0 .. $count - 1) {
+        my $iter_time = iteration_time($time, $count - 1 - $index, $legacy_1x);
+        my $vg = $opt{program_camera}
+            ? evaluate_program_view_globals($opt{program_camera}, $width, $height, $iter_time)
+            : $opt{view_globals};
         $result = _run_state_once(
             $state, $inputs, \@states, \%group_resources,
             width => $width, height => $height, seed => $seed,
-            time => wrap01($time - ($count - 1 - $index) * iteration_delta_time()),
+            time => $iter_time,
             frame => $index, delta_time => iteration_delta_time(), iterated => 1,
             input_bundle => $input_bundle, input_was_bundle => $input_was_bundle,
             external_inputs => $opt{external_inputs},
+            view_globals => $vg,
         );
     }
     return $result;
@@ -1296,12 +1352,15 @@ sub _inputs_for_step {
 
 sub _run_effect_step {
     my ($step, $current, $surfaces, $external_textures, $width, $height, $seed, $time,
-        $external_inputs, $particle_surfaces) = @_;
+        $external_inputs, $particle_surfaces, $view_globals, $program_camera, $legacy_1x) = @_;
     my $inputs = _inputs_for_step($step, $current, $surfaces, $external_textures, $particle_surfaces);
     return render_effect(
         $step->{effect_id}, $step->{params}, $inputs,
         width => $width, height => $height, seed => $seed, time => $time,
         external_inputs => $external_inputs,
+        view_globals    => $view_globals,
+        program_camera  => $program_camera,
+        legacy_1x       => $legacy_1x,
     );
 }
 
@@ -1328,7 +1387,7 @@ sub _group_iteration_count {
 
 sub _run_iteration_group {
     my ($group, $group_input, $surfaces, $external_textures, $width, $height, $seed, $time,
-        $external_inputs, $chain_resources) = @_;
+        $external_inputs, $chain_resources, $view_globals, $program_camera, $legacy_1x) = @_;
     my $group_input_bundle = _chain_bundle($group_input);
     my @states;
     # The group's stateSize owner is its pointsEmit step, which an animated
@@ -1354,8 +1413,12 @@ sub _run_iteration_group {
 
     my %group_resources;
     if ($group->{loop}) {
-        my $input_image = $group_input_bundle->{image}
-            or die "Loop iteration group requires a current image\n";
+        my $input_image = $group_input_bundle->{image};
+        if (!$input_image && ($states[0]{eff}{loopRole} // '') eq 'begin') {
+            die "Loop iteration group requires a current image\n";
+        }
+        my $accum_w = $input_image ? $input_image->width  : $width;
+        my $accum_h = $input_image ? $input_image->height : $height;
         # Upstream scopes the loop accumulator by chain (a global that different
         # effects share keeps its chain scope), so a second loop region in the
         # same chain continues the first region's feedback surface instead of a
@@ -1363,8 +1426,8 @@ sub _run_iteration_group {
         # one chain's image stream, but guarded) is dropped and re-created.
         my $inherited = $chain_resources ? $chain_resources->{global_accum} : undef;
         if ($inherited
-            && ($inherited->width != $input_image->width
-                || $inherited->height != $input_image->height))
+            && ($inherited->width != $accum_w
+                || $inherited->height != $accum_h))
         {
             delete $chain_resources->{global_accum};
             $inherited = undef;
@@ -1375,13 +1438,17 @@ sub _run_iteration_group {
         }
         unless ($group_resources{global_accum}) {
             $group_resources{global_accum} = Math::Fractal::Noisemaker::Surface->new(
-                $input_image->width, $input_image->height,
+                $accum_w, $accum_h,
             );
             $group_resources{global_accum}->clear;
         }
     }
     my $last;
     for my $iteration (0 .. $count - 1) {
+        my $iter_time = iteration_time($time, $count - 1 - $iteration, $legacy_1x);
+        my $iter_vg = $program_camera
+            ? evaluate_program_view_globals($program_camera, $width, $height, $iter_time)
+            : $view_globals;
         my $step_input = $group_input;
         my $particle_surfaces;
         for my $state (@states) {
@@ -1396,11 +1463,12 @@ sub _run_iteration_group {
             $step_input = _run_state_once(
                 $state, $inputs, \@states, \%group_resources,
                 width => $width, height => $height, seed => $seed,
-                time => wrap01($time - ($count - 1 - $iteration) * iteration_delta_time()),
+                time => $iter_time,
                 frame => $iteration, delta_time => iteration_delta_time(), iterated => 1,
                 input_bundle => $step_input_bundle,
                 input_was_bundle => _is_chain_bundle($step_input),
                 external_inputs => $external_inputs,
+                view_globals => $iter_vg,
             );
         }
         $last = $step_input;
@@ -1422,14 +1490,27 @@ sub _run_iteration_group {
 # the consuming effect; they read nothing that the group itself writes.
 sub _run_chain {
     my ($chain, $surfaces, $external_textures, $width, $height, $seed, $time,
-        $external_inputs) = @_;
+        $external_inputs, $view_globals, $program_camera, $legacy_1x) = @_;
     # The chain-scoped resource map carries the loop accumulator across the
     # chain's loop regions, matching upstream's chain-scoped shared globals.
     # Each inline chain argument is its own chain scope (a fresh map inside
     # the recursive call).
     my %chain_resources;
     my $current;
-    for my $group (@{ compute_iteration_groups($chain->{steps}, meta()->{effects}) }) {
+    my $effects = meta()->{effects};
+    my $step_iteration_count = sub {
+        my ($step) = @_;
+        return 0 unless ($step->{kind} // '') eq 'effect';
+        my $eff = $effects->{ $step->{effect_id} // '' } || {};
+        my $spec = ($eff->{params} || {})->{iterationCount};
+        return 0 unless ref $spec eq 'HASH';
+        my $resolved = _resolve_effect_automation($eff, $step->{params} || {}, $time);
+        my $raw = defined $resolved ? $resolved->{iterationCount} : ($step->{params} || {})->{iterationCount};
+        return _coerce($spec, $raw);
+    };
+    for my $group (@{ compute_iteration_groups(
+        $chain->{steps}, $effects, legacy_1x => $legacy_1x, iteration_count => $step_iteration_count
+    ) }) {
         my $step = @{ $group->{steps} } == 1 ? $group->{steps}[0] : undef;
         if ($step && $step->{kind} eq 'read') {
             $current = $surfaces->{ $step->{surface} };
@@ -1475,6 +1556,7 @@ sub _run_chain {
                     my $value = _run_chain(
                         $inline->{chain}, $surfaces, $external_textures,
                         $width, $height, $seed, $time, $external_inputs,
+                        $view_globals, $program_camera, $legacy_1x,
                     );
                     $surfaces->{ $inline->{surface} } = _chain_bundle($value)->{image};
                 }
@@ -1483,7 +1565,7 @@ sub _run_chain {
                 $current = _run_iteration_group(
                     $group, $current, $surfaces, $external_textures,
                     $width, $height, $seed, $time, $external_inputs,
-                    \%chain_resources,
+                    \%chain_resources, $view_globals, $program_camera, $legacy_1x,
                 );
             }
             else {
@@ -1496,7 +1578,8 @@ sub _run_chain {
                     }
                     my $inherited = $is_particle_owner ? undef : $particle_surfaces;
                     $current = _run_effect_step($group_step, $current, $surfaces, $external_textures,
-                        $width, $height, $seed, $time, $external_inputs, $inherited);
+                        $width, $height, $seed, $time, $external_inputs, $inherited,
+                        $view_globals, $program_camera, $legacy_1x);
                 }
             }
         }
@@ -1527,9 +1610,10 @@ sub render_dsl {
         die "Legacy 1.x shader edition '$ast->{shaders}' is unavailable\n" unless defined $edition;
         return Math::Fractal::Noisemaker::Legacy1x::with_edition($edition, sub {
             my $plan = compile_dsl($source, $edition->{effects}, { legacy_shaders_provider => sub { $edition } });
+            my $vg = evaluate_program_view_globals($plan->{camera}, $width, $height, $time);
             for my $chain (@{ $plan->{chains} }) {
                 _run_chain($chain, \%surfaces, $external_textures, $width, $height, $seed, $time,
-                    $external_inputs);
+                    $external_inputs, $vg, $plan->{camera}, 1);
             }
             my $rendered = $surfaces{ $plan->{render_surface} };
             die "Surface $plan->{render_surface} has not been written\n" unless defined $rendered;
@@ -1538,9 +1622,10 @@ sub render_dsl {
     }
 
     my $plan = compile_dsl($source, meta()->{effects});
+    my $vg = evaluate_program_view_globals($plan->{camera}, $width, $height, $time);
     for my $chain (@{ $plan->{chains} }) {
         _run_chain($chain, \%surfaces, $external_textures, $width, $height, $seed, $time,
-            $external_inputs);
+            $external_inputs, $vg, $plan->{camera}, 0);
     }
     my $rendered = $surfaces{ $plan->{render_surface} };
     die "Surface $plan->{render_surface} has not been written\n" unless defined $rendered;

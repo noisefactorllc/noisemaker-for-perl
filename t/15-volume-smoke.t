@@ -7,7 +7,6 @@ use lib "$FindBin::Bin/../lib";
 use Math::Fractal::Noisemaker::Renderer qw(meta render_dsl);
 
 my @new_effects = qw(
-    classicNoisedeck/noise3d
     classicNoisedeck/shapes3d
     filter3d/flow3d
     filter3d/palette3d
@@ -30,7 +29,7 @@ my $effects = meta()->{effects};
 is_deeply(
     [grep { exists $effects->{$_} } @new_effects],
     \@new_effects,
-    'all 17 newly ported effects are present',
+    'all 16 newly ported effects are present',
 );
 
 sub call_for {

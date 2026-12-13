@@ -14,7 +14,7 @@ my $dither = render_dsl(
 );
 is(
     sha256_hex($dither->to_rgba8),
-    '0665d7edb18d3e61a4e6731369c881b045145ca6d0a709ccf070319b0a6f8dc7',
+    '800dd44f9f0fff87585ff05e1b54d9bbf4fd2855ebdb08b571b46a8e15f9fe02',
     'error-diffusion dither matches the pinned CPU frame',
 );
 

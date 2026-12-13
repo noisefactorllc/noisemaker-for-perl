@@ -9,7 +9,7 @@
 
 **Math::Fractal::Noisemaker v1.000** — a software runtime for shaders, in pure Perl.
 
-This is the Perl home of the [Noisemaker](https://noisemaker.graphics) rendering engine. It runs a bundled catalog of 210 generators, filters, mixers, and typed effects entirely on the CPU. The parity evidence and its limits are described below.
+This is the Perl home of the [Noisemaker](https://noisemaker.graphics) rendering engine. It runs a bundled catalog of generators, filters, mixers, and typed effects entirely on the CPU. The parity evidence and its limits are described below.
 Rendering works offline. During development, a pure-Perl GLSL ES 3.00 front end transpiles source from the Noisemaker shader CDN into the bundled kernels. The runtime implements:
 
 - Float32 register rounding.
@@ -96,7 +96,7 @@ is distributed under the MIT license in `LICENSE`.
 ## Parity
 
 `scripts/parity-summary` renders every effect of the reference's current
-manifest (210 at the pinned commit) with this port and with the reference JS CPU
+manifest with this port and with the reference JS CPU
 engine at 8×8, seed 1, time 0.25, with default parameters, and requires exact
 RGBA8 bytes. Iterated effects run one iteration (a 64-point state where they
 declare one), particle effects run behind the same emitter, and volume and loop

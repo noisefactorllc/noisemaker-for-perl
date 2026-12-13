@@ -9,6 +9,7 @@ my $run_pixel = sub {
     my $g = {};
     my ($main__void);
     my $_retc;
+    my $_u_VIEW_MODE = exists $U->{'VIEW_MODE'} ? $U->{'VIEW_MODE'} : 0;
     my $_u_sourceTex = $ctx->texture_binding('sourceTex');
     my $_u_resolution = exists $U->{'resolution'} ? $U->{'resolution'} : $rt->construct(2, 0.0);
     $g->{fragColor} = $rt->construct(4, 0.0);

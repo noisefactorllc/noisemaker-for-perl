@@ -32,6 +32,8 @@ our @EXPORT_OK = qw(
     MAX_AUTOMATION_DEPTH
     evaluate_automation
     is_automation_value
+    is_bound_value
+    is_bound_vector
     is_finite_number
     js_round
     resolve_automation_uniform
@@ -92,6 +94,32 @@ sub is_automation_value {
     my $type = $value->{type};
     return 0 if ref $type;
     return defined $type && $type eq 'Oscillator' ? 1 : 0;
+}
+
+sub is_bound_vector {
+    my ($value) = @_;
+    return 0 unless ref $value eq 'ARRAY';
+    for my $item (@$value) {
+        return 1 if is_automation_value($item);
+    }
+    return 0;
+}
+
+sub is_bound_value {
+    my ($value) = @_;
+    return is_automation_value($value) || is_bound_vector($value) ? 1 : 0;
+}
+
+sub _component_range {
+    my ($spec, $index) = @_;
+    return undef unless ref $spec eq 'HASH';
+    my $raw_min = $spec->{min};
+    my $raw_max = $spec->{max};
+    my $cmin = (ref $raw_min eq 'ARRAY' && $index < @$raw_min) ? $raw_min->[$index] : $raw_min;
+    my $cmax = (ref $raw_max eq 'ARRAY' && $index < @$raw_max) ? $raw_max->[$index] : $raw_max;
+    return (is_finite_number($cmin) && is_finite_number($cmax))
+        ? { min => $cmin, max => $cmax }
+        : undef;
 }
 
 sub is_finite_number {
@@ -308,10 +336,20 @@ sub evaluate_automation {
 
 sub resolve_automation_uniform {
     # Port of upstream Pipeline.resolveUniformValue: resolve an automation value
-    # for the current frame, scaled into the consumer parameter's declared range,
-    # with the upstream integer rounding for `type: 'int'` consumers. Non-automation
-    # values pass through unchanged.
+    # (or a vector with bound components) for the current frame, scaled into the
+    # consumer parameter's declared range, with the upstream integer rounding
+    # for `type: 'int'` consumers. Non-automation values pass through unchanged.
     my ($value, $normalized_time, $spec) = @_;
+    if (is_bound_vector($value)) {
+        my @out;
+        for my $index (0 .. $#$value) {
+            my $comp = $value->[$index];
+            push @out, is_automation_value($comp)
+                ? evaluate_automation($comp, $normalized_time, _component_range($spec, $index))
+                : $comp;
+        }
+        return \@out;
+    }
     return $value unless is_automation_value($value);
     my $resolved = evaluate_automation($value, $normalized_time, $spec);
     return js_round($resolved) if ref $spec eq 'HASH' && ($spec->{type} || '') eq 'int';

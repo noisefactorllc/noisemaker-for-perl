@@ -15,7 +15,7 @@ my @effects = qw(
     synth/solid synth/curl synth/noise
     filter/invert filter/vignette filter/crt filter/snow filter/palette
     filter/wormhole filter/stamp
-    classicNoisedeck/noise classicNoisedeck/fractal
+    classicNoisedeck/effects classicNoisedeck/fractal
     mixer/blendMode
 );
 

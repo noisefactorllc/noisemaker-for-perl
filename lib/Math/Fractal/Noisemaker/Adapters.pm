@@ -18,6 +18,7 @@ use strict;
 use warnings;
 use POSIX ();
 
+use Math::Fractal::Noisemaker::Legacy1x ();
 use Math::Fractal::Noisemaker::Sampler qw(sample_bilinear sample_nearest_bottom_left);
 use Math::Fractal::Noisemaker::PaletteData ();
 
@@ -120,9 +121,83 @@ sub _clength2 { _csqrt(_cfma32($_[1], $_[1], _cmul($_[0], $_[0]))) }
 sub _cdot3 { _cfma32($_[2], $_[5], _cfma32($_[1], $_[4], _cmul($_[0], $_[3]))) }
 
 my $C_INV_TAU = _f32(1 / (2 * atan2(0, -1)));
+my $C_TAU = _f32(6.28318530717958647692);
+my $C_PI = _f32(3.14159265358979323846);
 my $C_INV_THREE = _f32(1 / 3);
 my $C_HASH = _f32(43758.5453123);
 my $C_HASH3 = _f32(43758.5453);
+my $C_TWO_OVER_PI = 2.0 / 3.141592653589793;
+my $C_HALF_PI = 3.141592653589793 / 2.0;
+my $C_TWO_OVER_PI_HI = _f32($C_TWO_OVER_PI);
+my $C_TWO_OVER_PI_LO = _f32($C_TWO_OVER_PI - $C_TWO_OVER_PI_HI);
+my $C_TWO_OVER_PI_LO2 = _f32(($C_TWO_OVER_PI - $C_TWO_OVER_PI_HI) - $C_TWO_OVER_PI_LO);
+my $C_UQ0_23_SCALE = 8388608.0;
+my $C_SIN_PT2_BIAS = 2.0**-26;
+my $C_INF = 9**9**9;
+
+sub _cis_finite { my ($v) = @_; defined $v && $v == $v && abs($v) != $C_INF }
+sub _cjs_round {
+    my ($x) = @_;
+    my $fl = POSIX::floor($x);
+    return ($x - $fl >= 0.5) ? $fl + 1 : $fl;
+}
+sub _cmetal_sin_pt2_unrounded {
+    my ($y) = @_;
+    return 0.0 if $y == 0;
+    my $yq = POSIX::floor($y * $C_UQ0_23_SCALE) / $C_UQ0_23_SCALE;
+    require Math::Fractal::Noisemaker::JsTrig;
+    my $quotient = $yq == 0 ? $C_HALF_PI : Math::Fractal::Noisemaker::JsTrig::js_sin($yq * $C_HALF_PI) / $yq;
+    return $y * _f32($quotient - $C_SIN_PT2_BIAS);
+}
+sub _cmetal_sin_pt2_product { _f32(_cmetal_sin_pt2_unrounded($_[0])) }
+sub _cmetal_reduce_quarter_turn {
+    my ($value) = @_;
+    my $x = _f32($value);
+    my $q = _cjs_round($x * $C_TWO_OVER_PI);
+    my $t = abs($q) <= $C_UQ0_23_SCALE
+        ? _cfma32($x, $C_TWO_OVER_PI_LO2, _cfma32($x, $C_TWO_OVER_PI_LO, _cfma32($x, $C_TWO_OVER_PI_HI, -$q)))
+        : _f32($x * $C_TWO_OVER_PI - $q);
+    return ($q, $t);
+}
+sub _cmetal_quarter_turn_sin {
+    my ($value) = @_;
+    return POSIX::nan(0) unless _cis_finite($value);
+    return $value if $value == 0;
+    my ($q, $t) = _cmetal_reduce_quarter_turn($value);
+    my $quad = (($q % 4) + 4) % 4;
+    my $ys = abs($t);
+    my $t_neg = ($t < 0 || ($t == 0 && POSIX::signbit($t))) ? 1 : 0;
+    my ($mag, $neg);
+    if ($quad & 1) {
+        $mag = _cmetal_sin_pt2_product(_f32(1.0 - $ys));
+        $neg = ($quad == 3) ? 1 : 0;
+    } else {
+        $mag = _cmetal_sin_pt2_product($ys);
+        $neg = (($quad == 2 ? 1 : 0) != $t_neg) ? 1 : 0;
+    }
+    return $neg ? -$mag : $mag;
+}
+sub _cmetal_cos_product {
+    my ($value) = @_;
+    return POSIX::nan(0) unless _cis_finite($value);
+    return 1.0 if $value == 0;
+    my ($q, $t) = _cmetal_reduce_quarter_turn($value);
+    my $quad = (($q % 4) + 4) % 4;
+    my $ys = abs($t);
+    my $t_neg = ($t < 0 || ($t == 0 && POSIX::signbit($t))) ? 1 : 0;
+    my ($mag, $neg);
+    if ($quad & 1) {
+        $mag = _cmetal_sin_pt2_unrounded($ys);
+        $neg = (($quad == 1 ? 1 : 0) != $t_neg) ? 1 : 0;
+    } else {
+        $mag = _cmetal_sin_pt2_unrounded(_f32(1.0 - $ys));
+        $neg = ($quad == 2) ? 1 : 0;
+    }
+    return $neg ? -$mag : $mag;
+}
+sub _cmetal_quarter_turn_cos { _f32(_cmetal_cos_product($_[0])) }
+sub _cmetal_cosine_weight { _f32(0.5 - 0.5 * _cmetal_cos_product($_[0])) }
+
 sub _cquadrant_sine {
     my ($r) = @_;
     my $n = POSIX::floor($r);
@@ -140,7 +215,6 @@ sub _csin { _cquadrant_sine(_cquadrant_of_turns(_f32($_[0] * $C_INV_TAU))) }
 sub _csin_turns { _cquadrant_sine(_cquadrant_of_turns($_[0])) }
 sub _ccos_turns { _cquadrant_sine(_cquadrant_of_turns(_cadd($_[0], 0.25))) }
 sub _ccos_half_turns { _cquadrant_sine(_cquadrant_of_turns(_cfma32($_[0], 0.5, 0.25))) }
-sub _cperiodic_value { _cfma32(_csin_turns(_csub($_[0], $_[1])), 0.5, 0.5) }
 
 my $C289 = _f32(1 / 289);
 my $C_TAYLOR_A = _f32(1.79284291400159);
@@ -223,17 +297,18 @@ sub _cfreq_for_shape {
     return (_cmax(POSIX::floor(_cdiv(_cmul($freq, $height), $width)), 1), $freq);
 }
 sub _cvalue_noise_hash {
-    my ($cx, $cy, $cz, $seed) = @_;
+    my ($cx, $cy, $cz, $seed, $sin_fn) = @_;
+    $sin_fn ||= \&_csin;
     my $value = _cfma32($seed, _f32(0.001), _cdot3($cx, $cy, $cz, _f32(12.9898), _f32(78.233), _f32(37.719)));
-    return _cfract(_cmul(_csin($value), $C_HASH3));
+    return _cfract(_cmul($sin_fn->($value), $C_HASH3));
 }
 sub _cfade { _cmul(_cmul($_[0], $_[0]), _cfma32(-2, $_[0], 3)) }
 sub _clerp { _cfma32(_csub($_[1], $_[0]), $_[2], $_[0]) }
 sub _cvalue_noise_3d {
-    my ($x, $y, $z, $seed) = @_;
+    my ($x, $y, $z, $seed, $sin_fn) = @_;
     my ($cx, $cy, $cz) = map { POSIX::floor($_) } ($x, $y, $z);
     my ($tx, $ty, $tz) = (_cfade(_csub($x, $cx)), _cfade(_csub($y, $cy)), _cfade(_csub($z, $cz)));
-    my $h = sub { _cvalue_noise_hash($cx + $_[0], $cy + $_[1], $cz + $_[2], $seed) };
+    my $h = sub { _cvalue_noise_hash($cx + $_[0], $cy + $_[1], $cz + $_[2], $seed, $sin_fn) };
     my $x00 = _clerp($h->(0,0,0), $h->(1,0,0), $tx);
     my $x10 = _clerp($h->(0,1,0), $h->(1,1,0), $tx);
     my $x01 = _clerp($h->(0,0,1), $h->(1,0,1), $tx);
@@ -301,9 +376,14 @@ register('filter/crt', 'crt', sub {
         my $fetch = sub { $rt->texel_fetch($ctx->texture_binding('inputTex'), [map {_cint32($_)} @_]) };
         my ($base_r, $base_g, $base_b, $base_a) = @{$fetch->($gx,$gy)};
         if ($alpha == 0) { @$out = ($base_r, $base_g, $base_b, $base_a); return; }
+        my $legacy = defined $Math::Fractal::Noisemaker::Legacy1x::CURRENT_EDITION ? 1 : 0;
+        my $sin_fn = $legacy ? \&_csin : \&_cmetal_quarter_turn_sin;
+        my $sin_turns_fn = $legacy ? \&_csin_turns : sub { $sin_fn->(_cmul($_[0], $C_TAU)) };
+        my $cos_turns_fn = $legacy ? \&_ccos_turns : sub { _cmetal_quarter_turn_cos(_cmul($_[0], $C_TAU)) };
+        my $periodic_value = sub { _cfma32($sin_turns_fn->(_csub($_[0], $_[1])), 0.5, 0.5) };
         my @freq = _cfreq_for_shape(2, $width, $height);
         my ($freq_x, $freq_y) = (_cmax($freq[1],1), _cmax($freq[0],1));
-        my $z_base = _cmul(_ccos_turns($time), $speed);
+        my $z_base = _cmul($cos_turns_fn->($time), $speed);
         my $s = _cmul($seed,73);
         my ($base_seed_x, $base_seed_y, $base_seed_z) = (_cadd(17,$s), _cfma32($s,_f32(1.1),29), _cfma32($s,_f32(0.7),47));
         my ($time_seed_x, $time_seed_y, $time_seed_z) = (_cadd($base_seed_x,54), _cadd($base_seed_y,82), _cadd($base_seed_z,124));
@@ -314,7 +394,7 @@ register('filter/crt', 'crt', sub {
             if ($speed != 0 && $time != 0) {
                 my $time_noise = _csimplex_noise(_cadd($a,$time_seed_x),_cadd($b,$time_seed_y),$time_seed_z);
                 my $time_value = _cclamp01(_cfma32($time_noise,0.5,0.5));
-                $value = _cclamp01(_cperiodic_value(_cmul(_cperiodic_value($time,$time_value),$speed),$value));
+                $value = _cclamp01($periodic_value->(_cmul($periodic_value->($time,$time_value),$speed),$value));
             }
             return _cclamp01($value);
         };
@@ -334,12 +414,12 @@ register('filter/crt', 'crt', sub {
                 $mask = _cmul(_cmul($squared,$squared),$masked);
             }
             my $distortion = _cmul(_cfma32($noise,2,-1),$mask);
-            return (_cmul(_cmul(_ccos_turns($distortion),0.0625),$width),_cmul(_cmul(_csin_turns($distortion),0.0625),$height));
+            return (_cmul(_cmul($cos_turns_fn->($distortion),0.0625),$width),_cmul(_cmul($sin_turns_fn->($distortion),0.0625),$height));
         };
         my $time_scaled = _cmul(_cmul($time,$speed),_f32(0.1));
         my $noise_seed = _cfma32($seed,31,_f32(19.37));
-        my $scan_base0 = _cvalue_noise_3d(0,0,$time_scaled,$noise_seed);
-        my $scan_base1 = _cvalue_noise_3d(1,0,$time_scaled,$noise_seed);
+        my $scan_base0 = _cvalue_noise_3d(0,0,$time_scaled,$noise_seed,$sin_fn);
+        my $scan_base1 = _cvalue_noise_3d(1,0,$time_scaled,$noise_seed,$sin_fn);
         my $scan_row = sub { POSIX::trunc(POSIX::floor(_cdiv($_[0],2.5))) % 2 == 0 ? $scan_base0 : $scan_base1 };
         my $sample_scanline = sub {
             my ($sample_x,$sample_y)=@_;
@@ -355,8 +435,11 @@ register('filter/crt', 'crt', sub {
             return _cmix(_cmix($top,$top,$xf),_cmix($bottom,$bottom,$xf),$yf);
         };
         my $seed_hash = sub {
-            my $turns = _cfma32($seed,_f32(73*$C_INV_TAU),_f32(_f32(17+_f32($_[0]))*$C_INV_TAU));
-            return _cfract(_cmul(_cquadrant_sine(_cquadrant_of_turns($turns)),$C_HASH));
+            my $base = _cadd(17, _f32($_[0]));
+            my $value = $legacy
+                ? _cquadrant_sine(_cquadrant_of_turns(_cfma32($seed,_f32(73*$C_INV_TAU),_cmul($base,$C_INV_TAU))))
+                : $sin_fn->(_cadd($s, $base));
+            return _cfract(_cmul($value,$C_HASH));
         };
         my $displacement_base = _cfma32($seed_hash->(0.37),_f32(0.00625),_f32(0.0125));
         my $displacement_pixels = _cmul(_cmul($displacement_base,$width),$seed_hash->(0.73));
@@ -364,9 +447,13 @@ register('filter/crt', 'crt', sub {
         my $vignette_alpha = _cmul($seed_hash->(3.17),_f32(0.175));
         my $blend_cosine = sub {
             my ($a,$b,$value)=@_;
-            my $c = _ccos_half_turns(_cclamp01($value));
-            my $weight = _cmul(_csub(1,$c),0.5);
-            return _cfma32($b,$weight,_cmul($a,_cfma32(0.5,$c,0.5)));
+            if ($legacy) {
+                my $c = _ccos_half_turns(_cclamp01($value));
+                my $weight = _cmul(_csub(1,$c),0.5);
+                return _cfma32($b,$weight,_cmul($a,_cfma32(0.5,$c,0.5)));
+            }
+            my $weight = _cmetal_cosine_weight(_cmul(_cclamp01($value),$C_PI));
+            return _cfma32($b,$weight,_cfma32(-$a,$weight,$a));
         };
         my $blend_scan = sub { _cmix($_[0],_cmul(_cadd($_[0],$_[1]),$_[1]),0.5) };
         my ($x,$y)=(_cdiv(_cadd($gx,$tile_offset->[0]),$rs),_cdiv(_cadd($gy,$tile_offset->[1]),$rs));

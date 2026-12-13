@@ -7,7 +7,7 @@ my $run_pixel = sub {
     my $rt = $ctx->rt;
     my $U = $ctx->uniforms;
     my $g = {};
-    my ($df64_quick_two_sum__float_float, $df64_two_sum__float_float, $df64_two_prod__float_float, $df64_add__vec2_vec2, $df64_sub__vec2_vec2, $df64_mul__vec2_vec2, $df64_mul_f__vec2_float, $df64_from__float, $df64_to_float__vec2, $df64_cmul__vec2_vec2_vec2_vec2_vec2_vec2, $transformCoords_df64__vec2_vec2_vec2_float_float_vec2_vec2, $getPOI__int, $main__void);
+    my ($pin__float, $df64_quick_two_sum__float_float, $df64_two_sum__float_float, $df64_two_prod__float_float, $df64_add__vec2_vec2, $df64_sub__vec2_vec2, $df64_mul__vec2_vec2, $df64_mul_f__vec2_float, $df64_from__float, $df64_to_float__vec2, $df64_cmul__vec2_vec2_vec2_vec2_vec2_vec2, $transformCoords_df64__vec2_vec2_vec2_float_float_vec2_vec2, $getPOI__int, $main__void);
     my $_retc;
     my $_u_resolution = exists $U->{'resolution'} ? $U->{'resolution'} : $rt->construct(2, 0.0);
     my $_u_tileOffset = exists $U->{'tileOffset'} ? $U->{'tileOffset'} : $rt->construct(2, 0.0);
@@ -35,32 +35,36 @@ my $run_pixel = sub {
     $g->{PI} = $rt->f(3.1415926535900001);
     $g->{TAU} = $rt->f(6.2831853071800001);
     $g->{PHI} = $rt->f(1.6180339886999999);
+    $pin__float = sub {
+        my ($x) = @_;
+        return $rt->uint_bits_to_float($rt->binary('^', $rt->float_bits_to_uint($x), $rt->construct(1, $rt->binary('<', $rt->swizzle($_u_resolution, 'x'), $rt->f(0)), 'uint'), 1, 'uint'));
+    };
     $df64_quick_two_sum__float_float = sub {
         my ($a, $b) = @_;
         my ($e, $s);
-        $s = $rt->binary('+', $a, $b, 1, 'float');
-        $e = $rt->binary('-', $b, $rt->binary('-', $s, $a, 1, 'float'), 1, 'float');
+        $s = $pin__float->($rt->binary('+', $a, $b, 1, 'float'));
+        $e = $pin__float->($rt->binary('-', $b, $pin__float->($rt->binary('-', $s, $a, 1, 'float')), 1, 'float'));
         return $rt->construct(2, $s, $e);
     };
     $df64_two_sum__float_float = sub {
         my ($a, $b) = @_;
         my ($e, $s, $v);
-        $s = $rt->binary('+', $a, $b, 1, 'float');
-        $v = $rt->binary('-', $s, $a, 1, 'float');
-        $e = $rt->binary('+', $rt->binary('-', $a, $rt->binary('-', $s, $v, 1, 'float'), 1, 'float'), $rt->binary('-', $b, $v, 1, 'float'), 1, 'float');
+        $s = $pin__float->($rt->binary('+', $a, $b, 1, 'float'));
+        $v = $pin__float->($rt->binary('-', $s, $a, 1, 'float'));
+        $e = $pin__float->($rt->binary('+', $pin__float->($rt->binary('-', $a, $pin__float->($rt->binary('-', $s, $v, 1, 'float')), 1, 'float')), $pin__float->($rt->binary('-', $b, $v, 1, 'float')), 1, 'float'));
         return $rt->construct(2, $s, $e);
     };
     $df64_two_prod__float_float = sub {
         my ($a, $b) = @_;
         my ($ah, $al, $bh, $bl, $ca, $cb, $e, $p);
-        $p = $rt->binary('*', $a, $b, 1, 'float');
-        $ca = $rt->binary('*', $rt->f(4097), $a, 1, 'float');
-        $ah = $rt->binary('-', $ca, $rt->binary('-', $ca, $a, 1, 'float'), 1, 'float');
-        $al = $rt->binary('-', $a, $ah, 1, 'float');
-        $cb = $rt->binary('*', $rt->f(4097), $b, 1, 'float');
-        $bh = $rt->binary('-', $cb, $rt->binary('-', $cb, $b, 1, 'float'), 1, 'float');
-        $bl = $rt->binary('-', $b, $bh, 1, 'float');
-        $e = $rt->binary('+', $rt->binary('+', $rt->binary('+', $rt->binary('-', $rt->binary('*', $ah, $bh, 1, 'float'), $p, 1, 'float'), $rt->binary('*', $ah, $bl, 1, 'float'), 1, 'float'), $rt->binary('*', $al, $bh, 1, 'float'), 1, 'float'), $rt->binary('*', $al, $bl, 1, 'float'), 1, 'float');
+        $p = $pin__float->($rt->binary('*', $a, $b, 1, 'float'));
+        $ca = $pin__float->($rt->binary('*', $rt->f(4097), $a, 1, 'float'));
+        $ah = $pin__float->($rt->binary('-', $ca, $pin__float->($rt->binary('-', $ca, $a, 1, 'float')), 1, 'float'));
+        $al = $pin__float->($rt->binary('-', $a, $ah, 1, 'float'));
+        $cb = $pin__float->($rt->binary('*', $rt->f(4097), $b, 1, 'float'));
+        $bh = $pin__float->($rt->binary('-', $cb, $pin__float->($rt->binary('-', $cb, $b, 1, 'float')), 1, 'float'));
+        $bl = $pin__float->($rt->binary('-', $b, $bh, 1, 'float'));
+        $e = $rt->binary('+', $pin__float->($rt->binary('+', $pin__float->($rt->binary('+', $pin__float->($rt->binary('-', $pin__float->($rt->binary('*', $ah, $bh, 1, 'float')), $p, 1, 'float')), $pin__float->($rt->binary('*', $ah, $bl, 1, 'float')), 1, 'float')), $pin__float->($rt->binary('*', $al, $bh, 1, 'float')), 1, 'float')), $pin__float->($rt->binary('*', $al, $bl, 1, 'float')), 1, 'float');
         return $rt->construct(2, $p, $e);
     };
     $df64_add__vec2_vec2 = sub {

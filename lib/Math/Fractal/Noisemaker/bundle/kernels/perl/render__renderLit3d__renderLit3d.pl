@@ -7,7 +7,7 @@ my $run_pixel = sub {
     my $rt = $ctx->rt;
     my $U = $ctx->uniforms;
     my $g = {};
-    my ($atlasTexel__ivec3_int, $sampleVolume__vec3, $getField__vec3, $calcNormal__vec3, $calcBoundaryNormal__vec3, $intersectBox__vec3_vec3, $intersectSphere__vec3_vec3, $getRayBounds__vec3_vec3, $raymarch__vec3_vec3, $applyLighting__vec3_vec3_vec3_vec3, $shade__vec3_vec3_vec3_vec3, $main__void);
+    my ($atlasTexel__ivec3_int, $sampleVolume__vec3, $getField__vec3, $calcNormal__vec3, $calcBoundaryNormal__vec3, $intersectBox__vec3_vec3, $intersectSphere__vec3_vec3, $getRayBounds__vec3_vec3, $raymarch__vec3_vec3, $applyLighting__vec3_vec3_vec3_vec3, $shade__vec3_vec3_vec3_vec3, $pin__float, $pin3__vec3, $sinCosDegrees__float, $forwardRotation__vec3, $inverseRotation__vec3, $viewToWorld__vec3, $main__void);
     my $_retc;
     my $_u_resolution = exists $U->{'resolution'} ? $U->{'resolution'} : $rt->construct(2, 0.0);
     my $_u_tileOffset = exists $U->{'tileOffset'} ? $U->{'tileOffset'} : $rt->construct(2, 0.0);
@@ -18,7 +18,12 @@ my $run_pixel = sub {
     my $_u_volumeSize = exists $U->{'volumeSize'} ? $U->{'volumeSize'} : 0;
     my $_u_shape = exists $U->{'shape'} ? $U->{'shape'} : 0;
     my $_u_orbitSpeed = exists $U->{'orbitSpeed'} ? $U->{'orbitSpeed'} : 0;
-    my $_u_cameraPosition = exists $U->{'cameraPosition'} ? $U->{'cameraPosition'} : $rt->construct(3, 0.0);
+    my $_u_rotation = exists $U->{'rotation'} ? $U->{'rotation'} : $rt->construct(3, 0.0);
+    my $_u_translation = exists $U->{'translation'} ? $U->{'translation'} : $rt->construct(3, 0.0);
+    my $_u_zoom = exists $U->{'zoom'} ? $U->{'zoom'} : $rt->f(0.0);
+    my $_u_viewMatrix = exists $U->{'viewMatrix'} ? $U->{'viewMatrix'} : $rt->construct(16, 0.0);
+    my $_u_viewPosition = exists $U->{'viewPosition'} ? $U->{'viewPosition'} : $rt->construct(3, 0.0);
+    my $_u_viewTanHalfFov = exists $U->{'viewTanHalfFov'} ? $U->{'viewTanHalfFov'} : $rt->f(0.0);
     my $_u_bgColor = exists $U->{'bgColor'} ? $U->{'bgColor'} : $rt->construct(3, 0.0);
     my $_u_bgAlpha = exists $U->{'bgAlpha'} ? $U->{'bgAlpha'} : $rt->f(0.0);
     my $_u_volumeCache = $ctx->texture_binding('volumeCache');
@@ -294,29 +299,90 @@ my $run_pixel = sub {
         }
         return $applyLighting__vec3_vec3_vec3_vec3->($baseColor, $n, $rd, $worldLightDir);
     };
+    $pin__float = sub {
+        my ($x) = @_;
+        my ($bound);
+        $bound = $rt->binary('*', $rt->f(1e+30), $rt->swizzle($_u_resolution, 'x'), 1, 'float');
+        return $rt->component_wise('min', $rt->component_wise('max', $x, $rt->unary('-', $bound)), $bound);
+    };
+    $pin3__vec3 = sub {
+        my ($v) = @_;
+        $v = $rt->copy($v, 'float');
+        my ($bound);
+        $bound = $rt->construct(3, $rt->binary('*', $rt->f(1e+30), $rt->swizzle($_u_resolution, 'x'), 1, 'float'));
+        return $rt->component_wise('min', $rt->component_wise('max', $v, $rt->unary('-', $bound)), $bound);
+    };
+    $sinCosDegrees__float = sub {
+        my ($degrees) = @_;
+        my ($c, $p, $q, $quarter, $s, $x, $z);
+        $q = $rt->component_wise('floor', $rt->binary('+', $pin__float->($rt->binary('*', $degrees, $rt->f(0.011111111111111112), 1, 'float')), $rt->f(0.5), 1, 'float'));
+        $x = $pin__float->($rt->binary('*', $pin__float->($rt->binary('-', $degrees, $pin__float->($rt->binary('*', $q, $rt->f(90), 1, 'float')), 1, 'float')), $rt->f(0.017453292519943295), 1, 'float'));
+        $z = $pin__float->($rt->binary('*', $x, $x, 1, 'float'));
+        $p = $pin__float->($rt->binary('+', $pin__float->($rt->binary('*', $rt->unary('-', $rt->f(0.00019515295890999999)), $z, 1, 'float')), $rt->f(0.0083321608735999995), 1, 'float'));
+        $p = $pin__float->($rt->binary('-', $pin__float->($rt->binary('*', $p, $z, 1, 'float')), $rt->f(0.16666654611000001), 1, 'float'));
+        $s = $pin__float->($rt->binary('+', $pin__float->($rt->binary('*', $p, $pin__float->($rt->binary('*', $z, $x, 1, 'float')), 1, 'float')), $x, 1, 'float'));
+        $p = $pin__float->($rt->binary('-', $pin__float->($rt->binary('*', $rt->f(2.443315711809948e-05), $z, 1, 'float')), $rt->f(0.0013887316254937649), 1, 'float'));
+        $p = $pin__float->($rt->binary('+', $pin__float->($rt->binary('*', $p, $z, 1, 'float')), $rt->f(0.041666645682988272), 1, 'float'));
+        $c = $pin__float->($rt->binary('+', $pin__float->($rt->binary('-', $pin__float->($rt->binary('*', $p, $pin__float->($rt->binary('*', $z, $z, 1, 'float')), 1, 'float')), $pin__float->($rt->binary('*', $rt->f(0.5), $z, 1, 'float')), 1, 'float')), $rt->f(1), 1, 'float'));
+        $quarter = $rt->binary('-', $rt->construct(1, $q, 'int'), $rt->binary('*', $rt->i(4), $rt->construct(1, $rt->component_wise('floor', $rt->binary('*', $q, $rt->f(0.25), 1, 'float')), 'int'), 1, 'int'), 1, 'int');
+        if ($rt->binary('==', $quarter, $rt->i(1))) {
+            return $rt->construct(2, $c, $rt->unary('-', $s));
+        }
+        if ($rt->binary('==', $quarter, $rt->i(2))) {
+            return $rt->construct(2, $rt->unary('-', $s), $rt->unary('-', $c));
+        }
+        if ($rt->binary('==', $quarter, $rt->i(3))) {
+            return $rt->construct(2, $rt->unary('-', $c), $s);
+        }
+        return $rt->construct(2, $s, $c);
+    };
+    $forwardRotation__vec3 = sub {
+        my ($p) = @_;
+        $p = $rt->copy($p, 'float');
+        my ($ax, $ay, $az, $c, $s);
+        $ax = $sinCosDegrees__float->($rt->swizzle($_u_rotation, 'x'));
+        $ay = $sinCosDegrees__float->($rt->swizzle($_u_rotation, 'y'));
+        $az = $sinCosDegrees__float->($rt->swizzle($_u_rotation, 'z'));
+        $s = $rt->construct(3, $rt->swizzle($ax, 'x'), $rt->swizzle($ay, 'x'), $rt->swizzle($az, 'x'));
+        $c = $rt->construct(3, $rt->swizzle($ax, 'y'), $rt->swizzle($ay, 'y'), $rt->swizzle($az, 'y'));
+        scalar do { @{$p} = map { $rt->f32($_) } @{($pin3__vec3->($rt->construct(3, $rt->swizzle($p, 'x'), $rt->binary('-', $pin__float->($rt->binary('*', $rt->swizzle($p, 'y'), $rt->swizzle($c, 'x'), 1, 'float')), $pin__float->($rt->binary('*', $rt->swizzle($p, 'z'), $rt->swizzle($s, 'x'), 1, 'float')), 1, 'float'), $rt->binary('+', $pin__float->($rt->binary('*', $rt->swizzle($p, 'y'), $rt->swizzle($s, 'x'), 1, 'float')), $pin__float->($rt->binary('*', $rt->swizzle($p, 'z'), $rt->swizzle($c, 'x'), 1, 'float')), 1, 'float'))))}; $p };
+        scalar do { @{$p} = map { $rt->f32($_) } @{($pin3__vec3->($rt->construct(3, $rt->binary('+', $pin__float->($rt->binary('*', $rt->swizzle($p, 'x'), $rt->swizzle($c, 'y'), 1, 'float')), $pin__float->($rt->binary('*', $rt->swizzle($p, 'z'), $rt->swizzle($s, 'y'), 1, 'float')), 1, 'float'), $rt->swizzle($p, 'y'), $rt->binary('-', $pin__float->($rt->binary('*', $rt->swizzle($p, 'z'), $rt->swizzle($c, 'y'), 1, 'float')), $pin__float->($rt->binary('*', $rt->swizzle($p, 'x'), $rt->swizzle($s, 'y'), 1, 'float')), 1, 'float'))))}; $p };
+        return $pin3__vec3->($rt->construct(3, $rt->binary('-', $pin__float->($rt->binary('*', $rt->swizzle($p, 'x'), $rt->swizzle($c, 'z'), 1, 'float')), $pin__float->($rt->binary('*', $rt->swizzle($p, 'y'), $rt->swizzle($s, 'z'), 1, 'float')), 1, 'float'), $rt->binary('+', $pin__float->($rt->binary('*', $rt->swizzle($p, 'x'), $rt->swizzle($s, 'z'), 1, 'float')), $pin__float->($rt->binary('*', $rt->swizzle($p, 'y'), $rt->swizzle($c, 'z'), 1, 'float')), 1, 'float'), $rt->swizzle($p, 'z')));
+    };
+    $inverseRotation__vec3 = sub {
+        my ($p) = @_;
+        $p = $rt->copy($p, 'float');
+        my ($ax, $ay, $az, $c, $s);
+        $ax = $sinCosDegrees__float->($rt->swizzle($_u_rotation, 'x'));
+        $ay = $sinCosDegrees__float->($rt->swizzle($_u_rotation, 'y'));
+        $az = $sinCosDegrees__float->($rt->swizzle($_u_rotation, 'z'));
+        $s = $rt->construct(3, $rt->swizzle($ax, 'x'), $rt->swizzle($ay, 'x'), $rt->swizzle($az, 'x'));
+        $c = $rt->construct(3, $rt->swizzle($ax, 'y'), $rt->swizzle($ay, 'y'), $rt->swizzle($az, 'y'));
+        scalar do { @{$p} = map { $rt->f32($_) } @{($pin3__vec3->($rt->construct(3, $rt->binary('+', $pin__float->($rt->binary('*', $rt->swizzle($p, 'x'), $rt->swizzle($c, 'z'), 1, 'float')), $pin__float->($rt->binary('*', $rt->swizzle($p, 'y'), $rt->swizzle($s, 'z'), 1, 'float')), 1, 'float'), $rt->binary('-', $pin__float->($rt->binary('*', $rt->swizzle($p, 'y'), $rt->swizzle($c, 'z'), 1, 'float')), $pin__float->($rt->binary('*', $rt->swizzle($p, 'x'), $rt->swizzle($s, 'z'), 1, 'float')), 1, 'float'), $rt->swizzle($p, 'z'))))}; $p };
+        scalar do { @{$p} = map { $rt->f32($_) } @{($pin3__vec3->($rt->construct(3, $rt->binary('-', $pin__float->($rt->binary('*', $rt->swizzle($p, 'x'), $rt->swizzle($c, 'y'), 1, 'float')), $pin__float->($rt->binary('*', $rt->swizzle($p, 'z'), $rt->swizzle($s, 'y'), 1, 'float')), 1, 'float'), $rt->swizzle($p, 'y'), $rt->binary('+', $pin__float->($rt->binary('*', $rt->swizzle($p, 'x'), $rt->swizzle($s, 'y'), 1, 'float')), $pin__float->($rt->binary('*', $rt->swizzle($p, 'z'), $rt->swizzle($c, 'y'), 1, 'float')), 1, 'float'))))}; $p };
+        return $pin3__vec3->($rt->construct(3, $rt->swizzle($p, 'x'), $rt->binary('+', $pin__float->($rt->binary('*', $rt->swizzle($p, 'y'), $rt->swizzle($c, 'x'), 1, 'float')), $pin__float->($rt->binary('*', $rt->swizzle($p, 'z'), $rt->swizzle($s, 'x'), 1, 'float')), 1, 'float'), $rt->binary('-', $pin__float->($rt->binary('*', $rt->swizzle($p, 'z'), $rt->swizzle($c, 'x'), 1, 'float')), $pin__float->($rt->binary('*', $rt->swizzle($p, 'y'), $rt->swizzle($s, 'x'), 1, 'float')), 1, 'float')));
+    };
+    $viewToWorld__vec3 = sub {
+        my ($v) = @_;
+        $v = $rt->copy($v, 'float');
+        return $pin3__vec3->($rt->construct(3, $rt->binary('+', $pin__float->($rt->binary('+', $pin__float->($rt->binary('*', $rt->mat_col($_u_viewMatrix, $rt->i(0), 4)->[int($rt->i(0))], $rt->swizzle($v, 'x'), 1, 'float')), $pin__float->($rt->binary('*', $rt->mat_col($_u_viewMatrix, $rt->i(0), 4)->[int($rt->i(1))], $rt->swizzle($v, 'y'), 1, 'float')), 1, 'float')), $pin__float->($rt->binary('*', $rt->mat_col($_u_viewMatrix, $rt->i(0), 4)->[int($rt->i(2))], $rt->swizzle($v, 'z'), 1, 'float')), 1, 'float'), $rt->binary('+', $pin__float->($rt->binary('+', $pin__float->($rt->binary('*', $rt->mat_col($_u_viewMatrix, $rt->i(1), 4)->[int($rt->i(0))], $rt->swizzle($v, 'x'), 1, 'float')), $pin__float->($rt->binary('*', $rt->mat_col($_u_viewMatrix, $rt->i(1), 4)->[int($rt->i(1))], $rt->swizzle($v, 'y'), 1, 'float')), 1, 'float')), $pin__float->($rt->binary('*', $rt->mat_col($_u_viewMatrix, $rt->i(1), 4)->[int($rt->i(2))], $rt->swizzle($v, 'z'), 1, 'float')), 1, 'float'), $rt->binary('+', $pin__float->($rt->binary('+', $pin__float->($rt->binary('*', $rt->mat_col($_u_viewMatrix, $rt->i(2), 4)->[int($rt->i(0))], $rt->swizzle($v, 'x'), 1, 'float')), $pin__float->($rt->binary('*', $rt->mat_col($_u_viewMatrix, $rt->i(2), 4)->[int($rt->i(1))], $rt->swizzle($v, 'y'), 1, 'float')), 1, 'float')), $pin__float->($rt->binary('*', $rt->mat_col($_u_viewMatrix, $rt->i(2), 4)->[int($rt->i(2))], $rt->swizzle($v, 'z'), 1, 'float')), 1, 'float')));
+    };
     $main__void = sub {
-        my ($alpha, $angle, $c, $color, $depth, $forward, $fullRes, $globalCoord, $hit, $normal, $rd, $rdVol, $right, $ro, $roVol, $s, $up, $uv, $worldLightDir, $worldUp);
+        my ($alpha, $angle, $c, $color, $depth, $framed, $fullRes, $globalCoord, $hit, $modelNormal, $normal, $rd, $rdVol, $ro, $roVol, $s, $scale, $uv, $viewRay, $worldLightDir, $worldOrigin, $worldRay);
         $fullRes = $rt->construct(2, (($rt->binary('>', $rt->swizzle($_u_fullResolution, 'x'), $rt->f(0))) ? ($_u_fullResolution) : ($_u_resolution)));
         if ($rt->binary('<', $rt->swizzle($fullRes, 'x'), $rt->f(1))) {
             scalar do { @{$fullRes} = map { $rt->f32($_) } @{($rt->construct(2, $rt->f(1024), $rt->f(1024)))}; $fullRes };
         }
         $globalCoord = $rt->construct(2, $rt->binary('+', $rt->swizzle($ctx->{frag_coord}, 'xy'), $_u_tileOffset, 2, 'float'));
         $uv = $rt->construct(2, $rt->metal_divide($rt->binary('-', $globalCoord, $rt->binary('*', $rt->f(0.5), $fullRes, 2, 'float'), 2, 'float'), $rt->swizzle($fullRes, 'y')));
-        $ro = $rt->construct(3, $rt->binary('*', $_u_cameraPosition, $rt->f(3.5), 3, 'float'));
-        $forward = $rt->construct(3, 0.0);
-        if ($rt->binary('<', $rt->length($ro), $rt->f(0.001))) {
-            scalar do { @{$forward} = map { $rt->f32($_) } @{($rt->construct(3, $rt->f(0), $rt->f(0), $rt->unary('-', $rt->f(1))))}; $forward };
-        } else {
-            scalar do { @{$forward} = map { $rt->f32($_) } @{($rt->normalize($rt->unary('-', $ro)))}; $forward };
-        }
-        $worldUp = $rt->construct(3, $rt->f(0), $rt->f(1), $rt->f(0));
-        if ($rt->binary('>', $rt->component_wise('abs', $rt->dot($forward, $worldUp)), $rt->f(0.999))) {
-            scalar do { @{$worldUp} = map { $rt->f32($_) } @{($rt->construct(3, $rt->f(0), $rt->f(0), $rt->component_wise('sign', $rt->swizzle($forward, 'y'))))}; $worldUp };
-        }
-        $right = $rt->normalize($rt->cross($forward, $worldUp));
-        $up = $rt->cross($right, $forward);
-        $rd = $rt->normalize($rt->binary('+', $rt->binary('+', $forward, $rt->binary('*', $rt->swizzle($uv, 'x'), $right, 3, 'float'), 3, 'float'), $rt->binary('*', $rt->swizzle($uv, 'y'), $up, 3, 'float'), 3, 'float'));
-        $worldLightDir = $rt->normalize($_u_lightDirection);
+        $scale = $rt->component_wise('max', $_u_zoom, $rt->f(0.0001));
+        $framed = $rt->construct(2, $rt->metal_divide($uv, $scale));
+        $viewRay = $rt->construct(3, $rt->binary('*', $framed, $rt->binary('*', $rt->f(2), $_u_viewTanHalfFov, 1, 'float'), 2, 'float'), $rt->unary('-', $rt->f(1)));
+        $worldRay = $rt->normalize($viewToWorld__vec3->($viewRay));
+        $worldOrigin = $rt->fresh($_u_viewPosition);
+        $ro = $inverseRotation__vec3->($rt->construct(3, $rt->binary('-', $worldOrigin, $_u_translation, 3, 'float')));
+        $rd = $inverseRotation__vec3->($worldRay);
+        $worldLightDir = $rt->construct(3, (($rt->binary('>', $rt->dot($_u_lightDirection, $_u_lightDirection), $rt->f(9.9999999999999995e-07))) ? ($rt->normalize($_u_lightDirection)) : ($rt->construct(3, $rt->f(0), $rt->f(1), $rt->f(0)))));
         $angle = $rt->binary('*', $rt->binary('*', $rt->unary('-', $_u_time), $g->{TAU}, 1, 'float'), $rt->construct(1, $_u_orbitSpeed), 1, 'float');
         $c = $rt->component_wise('cos', $angle);
         $s = $rt->component_wise('sin', $angle);
@@ -327,14 +393,16 @@ my $run_pixel = sub {
         $depth = $rt->f(1);
         $alpha = $rt->f(1);
         $hit = $raymarch__vec3_vec3->($roVol, $rdVol);
+        $modelNormal = $rt->construct(3, 0.0);
         if ($hit->[2]) {
             if ($hit->[3]) {
                 scalar do { @{$normal} = map { $rt->f32($_) } @{($calcBoundaryNormal__vec3->($hit->[1]))}; $normal };
             } else {
                 scalar do { @{$normal} = map { $rt->f32($_) } @{($calcNormal__vec3->($hit->[1]))}; $normal };
             }
-            scalar do { @{$normal} = map { $rt->f32($_) } @{($rt->construct(3, $rt->binary('-', $rt->binary('*', $rt->swizzle($normal, 'x'), $c, 1, 'float'), $rt->binary('*', $rt->swizzle($normal, 'z'), $s, 1, 'float'), 1, 'float'), $rt->swizzle($normal, 'y'), $rt->binary('+', $rt->binary('*', $rt->swizzle($normal, 'x'), $s, 1, 'float'), $rt->binary('*', $rt->swizzle($normal, 'z'), $c, 1, 'float'), 1, 'float')))}; $normal };
-            scalar do { @{$color} = map { $rt->f32($_) } @{($shade__vec3_vec3_vec3_vec3->($hit->[1], $normal, $rd, $worldLightDir))}; $color };
+            $modelNormal = $rt->construct(3, $rt->binary('-', $rt->binary('*', $rt->swizzle($normal, 'x'), $c, 1, 'float'), $rt->binary('*', $rt->swizzle($normal, 'z'), $s, 1, 'float'), 1, 'float'), $rt->swizzle($normal, 'y'), $rt->binary('+', $rt->binary('*', $rt->swizzle($normal, 'x'), $s, 1, 'float'), $rt->binary('*', $rt->swizzle($normal, 'z'), $c, 1, 'float'), 1, 'float'));
+            scalar do { @{$normal} = map { $rt->f32($_) } @{($forwardRotation__vec3->($modelNormal))}; $normal };
+            scalar do { @{$color} = map { $rt->f32($_) } @{($shade__vec3_vec3_vec3_vec3->($hit->[1], $normal, $worldRay, $worldLightDir))}; $color };
             $depth = $rt->binary('/', $hit->[0], $g->{MAX_DIST}, 1, 'float');
         } else {
             scalar do { @{$color} = map { $rt->f32($_) } @{($_u_bgColor)}; $color };

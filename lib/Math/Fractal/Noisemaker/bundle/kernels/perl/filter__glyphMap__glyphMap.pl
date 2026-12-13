@@ -7,7 +7,7 @@ my $run_pixel = sub {
     my $rt = $ctx->rt;
     my $U = $ctx->uniforms;
     my $g = {};
-    my ($pcg__uvec3, $hash__vec2, $glyphPixel__int_int_int, $main__void);
+    my ($pcg__uvec3, $hash__vec2, $glyphPixel__int_int_int, $sampleInputAt__vec2_ivec2, $main__void);
     my $_retc;
     my $_u_inputTex = $ctx->texture_binding('inputTex');
     my $_u_tileOffset = exists $U->{'tileOffset'} ? $U->{'tileOffset'} : $rt->construct(2, 0.0);
@@ -266,8 +266,17 @@ my $run_pixel = sub {
         $bit = $rt->binary('&', $rt->binary('>>', $row, $rt->binary('-', $rt->i(4), $x, 1, 'int'), 1, 'int'), $rt->i(1), 1, 'int');
         return $rt->construct(1, $bit);
     };
+    $sampleInputAt__vec2_ivec2 = sub {
+        my ($globalPx, $texSize) = @_;
+        $globalPx = $rt->copy($globalPx, 'float');
+        $texSize = $rt->copy($texSize, 'int');
+        my ($coord, $maxCoord);
+        $maxCoord = $rt->binary('-', $texSize, $rt->construct(2, $rt->i(1), 'int'), 2, 'int');
+        $coord = $rt->component_wise('clamp', $rt->binary('-', $rt->construct(2, $rt->component_wise('floor', $globalPx), 'int'), $rt->construct(2, $_u_tileOffset, 'int'), 2, 'int'), $rt->construct(2, $rt->i(0), 'int'), $maxCoord);
+        return $rt->texel_fetch($_u_inputTex, $coord, $rt->i(0));
+    };
     $main__void = sub {
-        my ($cellCenter, $cellHash, $cellIndex, $cs, $csf, $glyphIdx, $glyphVal, $gx, $gy, $isTileRendering, $localPos, $luma, $pixelCoord, $resolution, $sampleUV, $srcColor, $texSize, $variant);
+        my ($cellCenter, $cellHash, $cellIndex, $cs, $csf, $glyphIdx, $glyphVal, $gx, $gy, $isTileRendering, $localPos, $luma, $pixelCoord, $resolution, $srcColor, $texSize, $variant);
         $texSize = $rt->texture_size($_u_inputTex);
         $resolution = $rt->construct(2, $texSize);
         $pixelCoord = $rt->construct(2, $rt->binary('+', $rt->swizzle($ctx->{frag_coord}, 'xy'), $_u_tileOffset, 2, 'float'));
@@ -283,11 +292,7 @@ my $run_pixel = sub {
         $gy = $rt->binary('-', $rt->i(6), $rt->component_wise('clamp', $rt->construct(1, $rt->component_wise('floor', $rt->binary('*', $rt->swizzle($localPos, 'y'), $rt->f(7), 1, 'float')), 'int'), $rt->i(0), $rt->i(6)), 1, 'int');
         $gx = $rt->component_wise('clamp', $gx, $rt->i(0), $rt->i(4));
         $cellCenter = $rt->construct(2, $rt->binary('*', $rt->binary('+', $cellIndex, $rt->f(0.5), 2, 'float'), $csf, 2, 'float'));
-        $sampleUV = $rt->construct(2, $rt->metal_divide($rt->binary('-', $cellCenter, $_u_tileOffset, 2, 'float'), $resolution));
-        if ($isTileRendering) {
-            scalar do { @{$sampleUV} = map { $rt->f32($_) } @{($rt->component_wise('clamp', $sampleUV, $rt->f(0), $rt->f(1)))}; $sampleUV };
-        }
-        $srcColor = $rt->texture($_u_inputTex, $sampleUV);
+        $srcColor = $sampleInputAt__vec2_ivec2->($cellCenter, $texSize);
         $luma = $rt->dot($rt->swizzle($srcColor, 'rgb'), $rt->construct(3, $rt->f(0.29899999999999999), $rt->f(0.58699999999999997), $rt->f(0.114)));
         $glyphIdx = $rt->construct(1, $rt->component_wise('floor', $rt->binary('*', $luma, $rt->construct(1, $g->{GLYPH_COUNT}), 1, 'float')), 'int');
         $glyphIdx = $rt->component_wise('clamp', $glyphIdx, $rt->i(0), $rt->binary('-', $g->{GLYPH_COUNT}, $rt->i(1), 1, 'int'));

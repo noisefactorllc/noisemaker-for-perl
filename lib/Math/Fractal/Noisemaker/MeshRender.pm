@@ -24,6 +24,7 @@ package Math::Fractal::Noisemaker::MeshRender;
 use strict;
 use warnings;
 use POSIX ();
+use Math::Fractal::Noisemaker::DrawOps qw(resolve_scatter_view image_to_clip);
 use Math::Fractal::Noisemaker::JsTrig qw(js_sin js_cos);
 use Math::Fractal::Noisemaker::ExternalInput qw(empty_mesh_data);
 
@@ -41,7 +42,82 @@ sub _max0 { my ($a) = @_; return $a != $a ? $a : ($a > 0 ? $a : 0) }
 sub _min { my $m = shift; for (@_) { $m = $_ if $_ < $m } $m }
 sub _max { my $m = shift; for (@_) { $m = $_ if $_ > $m } $m }
 
-# Vertex stage of render.vert for one mesh texel.
+sub _length_squared {
+    my ($v) = @_;
+    return f32(f32(f32($v->[0] * $v->[0]) + f32($v->[1] * $v->[1])) + f32($v->[2] * $v->[2]));
+}
+
+sub _sin_cos_degrees {
+    my ($degrees) = @_;
+    my $q = POSIX::floor(f32(f32($degrees * f32(1.0 / 90.0)) + 0.5));
+    my $x = f32(f32($degrees - f32($q * 90.0)) * f32(3.141592653589793 / 180.0));
+    my $z = f32($x * $x);
+    my $p = f32(f32(f32(-1.9515295891e-4) * $z) + f32(8.3321608736e-3));
+    $p = f32(f32($p * $z) - f32(1.6666654611e-1));
+    my $s = f32(f32($p * f32($z * $x)) + $x);
+    $p = f32(f32(f32(2.443315711809948e-5) * $z) - f32(1.388731625493765e-3));
+    $p = f32(f32($p * $z) + f32(4.166664568298827e-2));
+    my $c = f32(f32(f32($p * f32($z * $z)) - f32(0.5 * $z)) + 1.0);
+    my $quad = $q - 4 * POSIX::floor($q / 4);
+    return ($c, -$s)  if $quad == 1;
+    return (-$s, -$c) if $quad == 2;
+    return (-$c, $s)  if $quad == 3;
+    return ($s, $c);
+}
+
+sub _make_mesh_vertex_stage {
+    my ($u, $view) = @_;
+    my $rotation   = $u->{rotation};
+    my $mesh_scale = $u->{meshScale} + 0.0;
+    my $mesh_off   = $u->{meshOffset};
+    my $trans      = $u->{translation};
+    my $aspect     = $u->{aspect} + 0.0;
+    my $zoom       = $u->{zoom} + 0.0;
+    my $m          = $view->{viewMatrix};
+    my $ortho_h    = $view->{viewOrthoHeight} + 0.0;
+    my $near       = $view->{viewNear} + 0.0;
+    my $far        = $view->{viewFar} + 0.0;
+    my ($sx, $cx)  = _sin_cos_degrees($rotation->[0] + 0.0);
+    my ($sy, $cy)  = _sin_cos_degrees($rotation->[1] + 0.0);
+    my ($sz, $cz)  = _sin_cos_degrees($rotation->[2] + 0.0);
+    my $rotate = sub {
+        my ($v) = @_;
+        my ($x, $y, $z) = ($v->[0] + 0.0, $v->[1] + 0.0, $v->[2] + 0.0);
+        my $y1 = f32(f32($y * $cx) - f32($z * $sx));
+        my $z1 = f32(f32($y * $sx) + f32($z * $cx));
+        my $x2 = f32(f32($x * $cy) + f32($z1 * $sy));
+        my $z2 = f32(f32($z1 * $cy) - f32($x * $sy));
+        return _vec3(f32($x2 * $cz) - f32($y1 * $sz), f32($x2 * $sz) + f32($y1 * $cz), $z2);
+    };
+    my $height  = $ortho_h > 0.0001 ? $ortho_h : 0.0001;
+    my $z_range = f32($far - $near);
+    $z_range = 0.0001 if $z_range < 0.0001;
+
+    return sub {
+        my ($pos, $nrm) = @_;
+        my @scaled = map { f32(f32(($pos->[$_] + 0.0) * $mesh_scale) + ($mesh_off->[$_] + 0.0)) } 0 .. 2;
+        my $rotated = $rotate->(\@scaled);
+        my @rotated_pos = map { f32($rotated->[$_] + ($trans->[$_] + 0.0)) } 0 .. 2;
+        my ($x, $y, $z) = @rotated_pos;
+        my $row = sub {
+            my ($i) = @_;
+            return f32(f32(f32(f32($m->[$i] * $x) + f32($m->[$i + 4] * $y)) + f32($m->[$i + 8] * $z)) + $m->[$i + 12]);
+        };
+        my $ndc_x = f32(f32(2.0 * $row->(0) / f32($height * $aspect)) * $zoom);
+        my $ndc_y = f32(f32(2.0 * $row->(1) / $height) * $zoom);
+        my ($clip_x, $clip_y, $clip_w) = image_to_clip($ndc_x, $ndc_y, $view);
+        my $z_gl = f32(f32(-2.0 * $row->(2) - f32($far + $near)) / $z_range);
+        return {
+            clip_x   => f32($clip_x / $clip_w),
+            clip_y   => f32($clip_y / $clip_w),
+            ndc_z    => f32(($z_gl + 1.0) * 0.5),
+            normal   => $rotate->($nrm),
+            position => \@rotated_pos,
+        };
+    };
+}
+
+# Vertex stage of legacy 1.x render.vert for one mesh texel.
 sub vertex_stage {
     my ($pos, $nrm, $u) = @_;
     my $position = _vec3(@$pos[0 .. 2]);
@@ -110,8 +186,9 @@ sub _normalize {
 sub fragment_stage {
     my ($v_normal, $u) = @_;
     my $normal    = _normalize($v_normal);
-    my $light_dir = _normalize(_vec3(@{ $u->{lightDirection} }[0 .. 2]));
-    my $view_dir  = _vec3(0, 0, 1);
+    my $current   = $u->{_current} ? 1 : 0;
+    my $light_dir = $u->{_lightDir} || _normalize(_vec3(@{ $u->{lightDirection} }[0 .. 2]));
+    my $view_dir  = $u->{_viewDir}  || _vec3(0, 0, 1);
     my $mesh      = _vec3(@{ $u->{meshColor} }[0 .. 2]);
     my $dot = sub { my ($a, $b) = @_; $a->[0] * $b->[0] + $a->[1] * $b->[1] + $a->[2] * $b->[2] };
     my $ambient = _vec3(map { f32($u->{ambientColor}[$_] * $mesh->[$_]) } 0 .. 2);
@@ -119,14 +196,20 @@ sub fragment_stage {
     my $diffuse = _vec3(map {
         f32(f32($u->{diffuseColor}[$_] * $diffuse_factor) * $mesh->[$_] * $u->{diffuseIntensity})
     } 0 .. 2);
-    my $half_dir = _normalize(_vec3(map { f32($light_dir->[$_] + $view_dir->[$_]) } 0 .. 2));
+    my $half_dir = $u->{_halfDir} || _normalize(_vec3(map { f32($light_dir->[$_] + $view_dir->[$_]) } 0 .. 2));
     my $spec_angle = _max0(f32($dot->($half_dir, $normal)));
-    my $specular_factor = ($spec_angle == 0 && $u->{shininess} == 0) ? 1 : $spec_angle ** $u->{shininess};
+    my $specular_factor =
+          ($current && $spec_angle <= 0) ? 0
+        : (!$current && $spec_angle == 0 && $u->{shininess} == 0) ? 1
+        : $spec_angle ** $u->{shininess};
     my $specular = _vec3(map {
         f32(f32($u->{specularColor}[$_] * f32($specular_factor)) * $u->{specularIntensity})
     } 0 .. 2);
     my $rim_base = f32(1 - _max0(f32($dot->($normal, $view_dir))));
-    my $rim = ($rim_base == 0 && $u->{rimPower} == 0) ? 1 : $rim_base ** $u->{rimPower};
+    my $rim =
+          ($current && $rim_base <= 0) ? 0
+        : (!$current && $rim_base == 0 && $u->{rimPower} == 0) ? 1
+        : $rim_base ** $u->{rimPower};
     my $rim_light = f32($rim * $u->{rimIntensity});
     my $color = _vec3(map {
         f32(f32($ambient->[$_] + $diffuse->[$_]) + f32($specular->[$_] + $rim_light))
@@ -139,7 +222,7 @@ sub fragment_stage {
         $color = _vec3(@$mesh);
     }
     my $gamma = f32(1 / 2.2);
-    return _vec3(map { f32($_ ** $gamma) } @$color);
+    return _vec3(map { f32(($current ? _max0($_) : $_) ** $gamma) } @$color);
 }
 
 sub mesh_render_triangles {
@@ -152,8 +235,29 @@ sub mesh_render_triangles {
     my $dest = $args->{destination};
     my ($width, $height) = ($dest->width, $dest->height);
     my $data = $dest->data;
-    my %u = (%{ $args->{uniforms} }, aspect => f32($width / $height));
+    my $full_res = $args->{uniforms}{fullResolution};
+    my $aspect = (ref $full_res eq 'ARRAY' && $full_res->[0] > 0 && $full_res->[1] > 0)
+        ? f32($full_res->[0] / $full_res->[1])
+        : f32($width / $height);
+    my $current = defined $args->{uniforms}{meshOffset} ? 1 : 0;
+    my $view = resolve_scatter_view($args->{uniforms}, $width, $height);
+    $view->{aspect} = $aspect;
+    my $vm = $view->{viewMatrix};
+    my $view_dir = $current ? _normalize(_vec3($vm->[2], $vm->[6], $vm->[10])) : _vec3(0, 0, 1);
+    my $light = _vec3(@{ $args->{uniforms}{lightDirection} }[0 .. 2]);
+    my $light_dir = ($current && _length_squared($light) <= 0.000001) ? _vec3(0, 1, 0) : _normalize($light);
+    my $half = [map { f32($light_dir->[$_] + $view_dir->[$_]) } 0 .. 2];
+    my $half_dir = ($current && _length_squared($half) <= 0.000001) ? _vec3(0, 0, 0) : _normalize($half);
+    my %u = (
+        %{ $args->{uniforms} },
+        aspect    => $aspect,
+        _current  => $current,
+        _viewDir  => $view_dir,
+        _lightDir => $light_dir,
+        _halfDir  => $half_dir,
+    );
     $u{wireframe} //= 0;
+    my $stage_fn = $current ? _make_mesh_vertex_stage(\%u, $view) : \&vertex_stage;
     # Per-pixel depth buffer cleared to 1.0 for each pass.
     my @depth = (1) x ($width * $height);
     my $covered = 0;
@@ -168,7 +272,7 @@ sub mesh_render_triangles {
             my $pi = ($tri * 3 + $v) * 4;
             my @pos = @$positions[ $pi .. $pi + 3 ];
             my @nrm = @$normals[ $pi .. $pi + 3 ];
-            my $stage = vertex_stage(\@pos, \@nrm, \%u);
+            my $stage = $stage_fn->(\@pos, \@nrm, \%u);
             # Window coordinates, GL bottom-up.
             push @verts, {
                 px       => f32(f32(f32($stage->{clip_x} + 1) * 0.5) * $width),

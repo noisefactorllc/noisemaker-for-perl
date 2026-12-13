@@ -39,13 +39,13 @@ like($@, qr/Invalid parameter.*type/, 'DSL rendering uses the same value validat
 {
     my @warnings;
     local $SIG{__WARN__} = sub { push @warnings, @_ };
-    eval { render_effect('classicNoisedeck/noise', {loopOffset => 'Shapes:'},
+    eval { render_effect('synth/noise', {loopOffset => 'Shapes:'},
         undef, width => 2, height => 2) };
     like($@, qr/Invalid parameter.*loopOffset/, 'dropdown group headings are not choices');
     is_deeply(\@warnings, [], 'invalid group headings produce no conversion warnings');
 }
 
-for my $entry (['source', []], ['geoSource', {}], ['source', 'vol99']) {
+for my $entry (['seedVol', []], ['seedGeo', {}], ['seedVol', 'vol99']) {
     eval { render_effect('synth3d/cellularAutomata3d',
         {$entry->[0] => $entry->[1], volumeSize => 2, iterationCount => 0},
         undef, width => 2, height => 2) };
@@ -69,10 +69,10 @@ my $rotation = render_effect('filter/palette', {rotation => 1},
 is($rotated ? $rotated->to_rgba8 : undef, $rotation->to_rgba8,
     'named float dropdowns equal their numeric values');
 
-my $palette = render_effect('classicNoisedeck/noise', {palette => 10, colorMode => 4},
+my $palette = render_effect('classicNoisedeck/fractal', {palette => 10, colorMode => 4},
     undef, width => 2, height => 2);
 for my $value ('1e1', ' 10 ') {
-    my $actual = render_effect('classicNoisedeck/noise', {palette => $value, colorMode => 4},
+    my $actual = render_effect('classicNoisedeck/fractal', {palette => $value, colorMode => 4},
         undef, width => 2, height => 2);
     is($actual->to_rgba8, $palette->to_rgba8, 'palette numeric strings select the same palette');
 }

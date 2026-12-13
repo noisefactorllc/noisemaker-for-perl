@@ -5,11 +5,15 @@ package Math::Fractal::Noisemaker::DrawOps;
 
 use strict;
 use warnings;
+use Exporter 'import';
 use POSIX ();
 
 use Math::Fractal::Noisemaker::Sampler qw(sample_bilinear sample_nearest_bottom_left);
 use Math::Fractal::Noisemaker::TextureFormat qw(float16_truncate);
 use Math::Fractal::Noisemaker::UintMath qw(float_bits_to_uint uadd umul ushr uxor);
+use Math::Fractal::Noisemaker::ViewContext ();
+
+our @EXPORT_OK = qw(resolve_scatter_view image_to_clip);
 
 my %DRAW_OPS;    # "effect_id:program" -> sub { my ($context) = @_; }
 
@@ -71,56 +75,144 @@ sub scatter_point_pixel {
 
 sub _fract { $_[0] - POSIX::floor($_[0]) }
 
-# Port of deposit.wgsl's vertex-stage world->clip projection, shared by
-# pointsRender and pointsBillboardRender. Returns [clip_x, clip_y,
-# camera_depth, camera_distance, projected_scale], or undef if the point is
-# behind the near plane in perspective view (viewMode 2) -- the caller must
-# cull on undef the same way the reference culls before emitting a vertex.
-# camera_depth/camera_distance/projected_scale are only meaningful when
-# viewMode != 0 (ortho/perspective); flat view returns the reference's fixed
-# camera_depth=80, camera_distance=0, projected_scale=1.
-#
-# NOTE on Y orientation: the WGSL reference flips clip_y (`1.0 - pos.y*2.0`
-# in flat mode; an explicit clip_y negation for ortho/perspective) but this
-# port's pre-existing flat/ortho code never did -- some other stage of this
-# pipeline already compensates. Preserve that established "never flip here"
-# convention into the new perspective branch below for consistency, rather
-# than matching the WGSL literally and risking a double-flip regression.
+sub resolve_scatter_view {
+    my ($uniforms, $dest_width, $dest_height) = @_;
+    my $full_res = $uniforms->{fullResolution};
+    my ($full_width, $full_height) = (ref $full_res eq 'ARRAY' && $full_res->[0] > 0 && $full_res->[1] > 0)
+        ? ($full_res->[0] + 0.0, $full_res->[1] + 0.0)
+        : ($dest_width + 0.0, $dest_height + 0.0);
+    my $tile_offset = $uniforms->{tileOffset};
+    my ($tile_x, $tile_y) = ref $tile_offset eq 'ARRAY'
+        ? ($tile_offset->[0] + 0.0, $tile_offset->[1] + 0.0)
+        : (0.0, 0.0);
+    my $aspect = defined $uniforms->{aspect} ? ($uniforms->{aspect} + 0.0) : ($full_width / $full_height);
+    my $vg;
+    if (ref $uniforms->{viewMatrix} eq 'ARRAY' && ref $uniforms->{projectionMatrix} eq 'ARRAY') {
+        $vg = $uniforms;
+    }
+    else {
+        my $vc = Math::Fractal::Noisemaker::ViewContext->new();
+        my $w  = POSIX::floor($full_width + 0.5);
+        my $h  = POSIX::floor($full_height + 0.5);
+        $w = 1 if $w < 1;
+        $h = 1 if $h < 1;
+        $vc->latch($w, $h, undef);
+        $vg = $vc->write_globals({}, 'webgl2');
+    }
+    return {
+        viewMatrix      => $vg->{viewMatrix},
+        projectionMatrix => $vg->{projectionMatrix},
+        viewTanHalfFov  => ($vg->{viewTanHalfFov} + 0.0),
+        viewOrthoHeight => ($vg->{viewOrthoHeight} + 0.0),
+        viewNear        => (defined $vg->{viewNear} ? $vg->{viewNear} + 0.0 : 0.1),
+        viewFar         => (defined $vg->{viewFar}  ? $vg->{viewFar}  + 0.0 : 1000.0),
+        aspect          => $aspect,
+        fullWidth       => $full_width,
+        fullHeight      => $full_height,
+        tileOffsetX     => $tile_x,
+        tileOffsetY     => $tile_y,
+    };
+}
+
+sub image_to_clip {
+    my ($ndc_x, $ndc_y, $view) = @_;
+    my $m  = $view->{projectionMatrix};
+    my $vx = $ndc_x * $view->{aspect} * $view->{viewTanHalfFov};
+    my $vy = $ndc_y * $view->{viewTanHalfFov};
+    my $x  = $m->[0] * $vx + $m->[4] * $vy - $m->[8]  + $m->[12];
+    my $y  = $m->[1] * $vx + $m->[5] * $vy - $m->[9]  + $m->[13];
+    my $w  = $m->[3] * $vx + $m->[7] * $vy - $m->[11] + $m->[15];
+    return ($x, $y, $w);
+}
+
+sub _is_legacy_scatter_camera {
+    my ($uniforms) = @_;
+    return (exists $uniforms->{rotateX} && !exists $uniforms->{rotation}) ? 1 : 0;
+}
+
+# Port of deposit.vert world->clip projection, supporting both the 2.x
+# ViewContext camera contract (rotation/translation/zoom) and the legacy 1.x
+# scalar-transform contract (rotateX/Y/Z, posX/Y/Z, fieldOfView, viewScale).
 sub compute_clip_center {
     my ($x, $y, $z, $uniforms, $dest_width, $dest_height) = @_;
+    $dest_width  //= 1;
+    $dest_height //= 1;
     my $view_mode = int($uniforms->{viewMode} // 0);
-    return [$x * 2 - 1, $y * 2 - 1, 80, 0, 1] if $view_mode == 0;
+    if (_is_legacy_scatter_camera($uniforms)) {
+        return [$x * 2 - 1, $y * 2 - 1, 80, 0, 1] if $view_mode == 0;
+        my $is_2d = $view_mode == 1 && abs($z) < 1 && $x >= 0 && $x <= 1 && $y >= 0 && $y <= 1;
+        my ($px, $py, $pz) = $is_2d ? ($x - 0.5, $y - 0.5, 0) : ($x, $y, $z);
+        my ($rx, $ry, $rz) = map { 0 + ($uniforms->{$_} // 0) } qw(rotateX rotateY rotateZ);
 
+        my ($cos_x, $sin_x) = (cos($rx), sin($rx));
+        my ($x1, $y1, $z1) = ($px, $py * $cos_x - $pz * $sin_x, $py * $sin_x + $pz * $cos_x);
+        my ($cos_y, $sin_y) = (cos($ry), sin($ry));
+        my ($x2, $y2, $z2) = ($x1 * $cos_y + $z1 * $sin_y, $y1, -$x1 * $sin_y + $z1 * $cos_y);
+        my ($cos_z, $sin_z) = (cos($rz), sin($rz));
+        my $fx = $x2 * $cos_z - $y2 * $sin_z + ($uniforms->{posX} // 0);
+        my $fy = $x2 * $sin_z + $y2 * $cos_z + ($uniforms->{posY} // 0);
+        my $fz = $z2 + ($uniforms->{posZ} // 0);
+        my $camera_depth = 80 - $fz;
+        my $camera_distance = sqrt($fx * $fx + $fy * $fy + $camera_depth * $camera_depth);
+        my $scale = 0 + ($uniforms->{viewScale} // 0);
+
+        if ($view_mode == 2) {
+            return undef if $camera_depth <= 0.1;
+            my $fov = _clamp(0 + ($uniforms->{fieldOfView} // 60), 10, 150);
+            my $focal_length = 1 / POSIX::tan($fov * 0.00872664626);
+            my $clip_x = $fx * $focal_length * $scale / $camera_depth;
+            $clip_x *= $dest_height / $dest_width if $dest_width && $dest_height;
+            my $clip_y = $fy * $focal_length * $scale / $camera_depth;
+            my $projected_scale = 80 * $focal_length * $scale / (1.732050808 * $camera_depth);
+            return [$clip_x, $clip_y, $camera_depth, $camera_distance, $projected_scale];
+        }
+        if ($is_2d) {
+            return [$fx * 3.5 * $scale, $fy * 3.5 * $scale, $camera_depth, $camera_distance, 1];
+        }
+        return [($fx / 40) * $scale, ($fy / 40) * $scale, $camera_depth, $camera_distance, 1];
+    }
+
+    return [$x * 2 - 1, $y * 2 - 1, 0, 0, 1] if $view_mode == 0;
+    my $view  = resolve_scatter_view($uniforms, $dest_width, $dest_height);
     my $is_2d = $view_mode == 1 && abs($z) < 1 && $x >= 0 && $x <= 1 && $y >= 0 && $y <= 1;
     my ($px, $py, $pz) = $is_2d ? ($x - 0.5, $y - 0.5, 0) : ($x, $y, $z);
-    my ($rx, $ry, $rz) = map { 0 + ($uniforms->{$_} // 0) } qw(rotateX rotateY rotateZ);
+    my ($sx, $sy, $sz) = ($px / 40.0, $py / 40.0, $pz / 40.0);
+    my $rot = ref $uniforms->{rotation} eq 'ARRAY' ? $uniforms->{rotation} : [0, 0, 0];
+    my ($rx, $ry, $rz) = map { 0 + ($rot->[$_] // 0) } 0 .. 2;
 
     my ($cos_x, $sin_x) = (cos($rx), sin($rx));
-    my ($x1, $y1, $z1) = ($px, $py * $cos_x - $pz * $sin_x, $py * $sin_x + $pz * $cos_x);
+    my ($x1, $y1, $z1) = ($sx, $sy * $cos_x - $sz * $sin_x, $sy * $sin_x + $sz * $cos_x);
     my ($cos_y, $sin_y) = (cos($ry), sin($ry));
     my ($x2, $y2, $z2) = ($x1 * $cos_y + $z1 * $sin_y, $y1, -$x1 * $sin_y + $z1 * $cos_y);
     my ($cos_z, $sin_z) = (cos($rz), sin($rz));
-    my $fx = $x2 * $cos_z - $y2 * $sin_z + ($uniforms->{posX} // 0);
-    my $fy = $x2 * $sin_z + $y2 * $cos_z + ($uniforms->{posY} // 0);
-    my $fz = $z2 + ($uniforms->{posZ} // 0);
-    my $camera_depth = 80 - $fz;
-    my $camera_distance = sqrt($fx * $fx + $fy * $fy + $camera_depth * $camera_depth);
-    my $scale = 0 + ($uniforms->{viewScale} // 0);
+    my $trans = ref $uniforms->{translation} eq 'ARRAY' ? $uniforms->{translation} : [0, 0, 0];
+    my $wx = $x2 * $cos_z - $y2 * $sin_z + ($trans->[0] // 0);
+    my $wy = $x2 * $sin_z + $y2 * $cos_z + ($trans->[1] // 0);
+    my $wz = $z2 + ($trans->[2] // 0);
 
+    my $vm = $view->{viewMatrix};
+    my $vx = $vm->[0] * $wx + $vm->[4] * $wy + $vm->[8]  * $wz + $vm->[12];
+    my $vy = $vm->[1] * $wx + $vm->[5] * $wy + $vm->[9]  * $wz + $vm->[13];
+    my $vz = $vm->[2] * $wx + $vm->[6] * $wy + $vm->[10] * $wz + $vm->[14];
+
+    my $camera_depth    = -$vz;
+    my $camera_distance = sqrt($vx * $vx + $vy * $vy + $vz * $vz);
+    my $zoom            = 0 + ($uniforms->{zoom} // 1.0);
+    my $projected_scale = 1.0;
+    my ($ndc_x, $ndc_y);
     if ($view_mode == 2) {
-        return undef if $camera_depth <= 0.1;
-        my $fov = _clamp(0 + ($uniforms->{fieldOfView} // 60), 10, 150);
-        my $focal_length = 1 / POSIX::tan($fov * 0.00872664626);
-        my $clip_x = $fx * $focal_length * $scale / $camera_depth;
-        $clip_x *= $dest_height / $dest_width if $dest_width && $dest_height;
-        my $clip_y = $fy * $focal_length * $scale / $camera_depth;
-        my $projected_scale = 80 * $focal_length * $scale / (1.732050808 * $camera_depth);
-        return [$clip_x, $clip_y, $camera_depth, $camera_distance, $projected_scale];
+        return undef if $camera_depth <= 0.0025;
+        $ndc_x = $vx / ($camera_depth * $view->{viewTanHalfFov} * $view->{aspect});
+        $ndc_y = $vy / ($camera_depth * $view->{viewTanHalfFov});
+        $projected_scale = (2.0 * $zoom) / ($view->{viewTanHalfFov} * 1.732050808 * $camera_depth);
     }
-    if ($is_2d) {
-        return [$fx * 3.5 * $scale, $fy * 3.5 * $scale, $camera_depth, $camera_distance, 1];
+    else {
+        my $view_x = $is_2d ? $vx * 140.0 : $vx;
+        my $view_y = $is_2d ? $vy * 140.0 : $vy;
+        $ndc_x = (2.0 * $view_x) / ($view->{viewOrthoHeight} * $view->{aspect});
+        $ndc_y = (2.0 * $view_y) / $view->{viewOrthoHeight};
     }
-    return [($fx / 40) * $scale, ($fy / 40) * $scale, $camera_depth, $camera_distance, 1];
+    return [$ndc_x * $zoom, $ndc_y * $zoom, $camera_depth, $camera_distance, $projected_scale];
 }
 
 sub _dla_deposit {
@@ -248,6 +340,8 @@ sub _points_render_deposit {
     my $dest = $ctx->{destination};
     my ($width, $height) = ($xyz->width, $xyz->height);
     my $threshold = ($ctx->{uniforms}{density} // 0) / 100;
+    my $legacy_cam = _is_legacy_scatter_camera($ctx->{uniforms});
+    my $view = $legacy_cam ? undef : resolve_scatter_view($ctx->{uniforms}, $dest->width, $dest->height);
     my $pixels = 0;
     for my $v (0 .. $width * $height - 1) {
         # Cull on fract(v * conjugate) computed in f32 (the oracle frounds the
@@ -258,7 +352,14 @@ sub _points_render_deposit {
         next if $pos->[3] < 0.5;
         my $clip = compute_clip_center(@$pos[0 .. 2], $ctx->{uniforms}, $dest->width, $dest->height);
         next unless defined $clip;
-        my $offset = scatter_point_pixel(@$clip[0, 1], 1, $dest->width, $dest->height);
+        my $offset;
+        if ($legacy_cam) {
+            $offset = scatter_point_pixel(@$clip[0, 1], 1, $dest->width, $dest->height);
+        }
+        else {
+            my ($cx, $cy, $cw) = image_to_clip($clip->[0], $clip->[1], $view);
+            $offset = scatter_point_pixel($cx, $cy, $cw, $dest->width, $dest->height);
+        }
         next unless defined $offset;
         my $color = texel_fetch_agent($rgba, $sx, $sy);
         for my $channel (0 .. 3) {
@@ -356,63 +457,174 @@ sub _premultiplied_blend {
         && uc($pass->{blend}[1] // '') eq 'ONE_MINUS_SRC_ALPHA';
 }
 
+sub _blur_weight {
+    my ($u, $v, $cu, $cv, $expansion) = @_;
+    my $px = ($u - $cu) / $expansion;
+    my $py = ($v - $cv) / $expansion;
+    my $p2 = $px * $px + $py * $py;
+    my $gaussian = exp(-$p2 / 0.0648) * (1 - _smoothstep(0.45, 0.5, sqrt($p2)));
+    my $normalization = 1 / (0.19724318 * $expansion * $expansion);
+    return $gaussian * $normalization;
+}
+
+sub _evaluate_blur_sample {
+    my ($mode, $sprite, $u, $v, $color, $opacity) = @_;
+    return [0, 0, 0, 0] if $u < 0 || $u > 1 || $v < 0 || $v > 1;
+    return _billboard_fragment($mode, $sprite, $u, $v, $color, $opacity);
+}
+
+sub _shade_particle {
+    my ($mode, $sprite, $sprite_mean, $u, $v, $color, $opacity, $blur_radius) = @_;
+    my $expansion = 1 + 2 * $blur_radius;
+    $expansion = 2.2516403 if $expansion < 2.2516403;
+    my @blurred = (0, 0, 0, 0);
+    if ($mode == 0) {
+        for my $yy (0 .. 4) {
+            for my $xx (0 .. 4) {
+                my $source = texel_fetch_agent($sprite_mean, $xx, $yy);
+                my $weight = _blur_weight($u, $v, $xx / 4, $yy / 4, $expansion);
+                $blurred[$_] += $source->[$_] * $weight for 0 .. 3;
+            }
+        }
+        $blurred[$_] *= $color->[$_] * $opacity for 0 .. 3;
+    }
+    else {
+        my $mean_sample = texel_fetch_agent($sprite_mean, 0, 0);
+        my $cu = 0.5;
+        my $cv = $mode == 5 ? 0.54 : 0.5;
+        my $weight = _blur_weight($u, $v, $cu, $cv, $expansion);
+        $blurred[$_] = $mean_sample->[$_] * $color->[$_] * $opacity * $weight for 0 .. 3;
+    }
+    return \@blurred if $blur_radius >= 0.5;
+    my $sharp = _evaluate_blur_sample($mode, $sprite, $u, $v, $color, $opacity);
+    my $t = _smoothstep(0.0, 0.5, $blur_radius);
+    return [map { $sharp->[$_] * (1 - $t) + $blurred[$_] * $t } 0 .. 3];
+}
+
 sub _billboard_deposit {
     my ($ctx) = @_;
-    my ($xyz, $rgba, $sprite) = @{$ctx->{inputs}}{qw(xyzTex rgbaTex spriteTex)};
+    my ($xyz, $rgba, $order_tex, $sprite, $sprite_mean) =
+        @{$ctx->{inputs}}{qw(xyzTex rgbaTex orderTex spriteTex spriteMeanTex)};
     my ($uniforms, $dest) = @{$ctx}{qw(uniforms destination)};
     my ($width, $height) = ($xyz->width, $xyz->height);
     my ($dest_width, $dest_height) = ($dest->width, $dest->height);
     my $threshold = ($uniforms->{density} // 0) / 100;
     my $shape_mode = int($uniforms->{shapeMode} // 0);
+    my $view_mode = int($uniforms->{viewMode} // 0);
+    my $blend_mode = int($uniforms->{blendMode} // 0);
+    my $blur_layer = int($uniforms->{blurLayer} // 0);
     my $opacity = ($uniforms->{depositOpacity} // 0) / 100;
     my $size_variation = ($uniforms->{sizeVariation} // 0) / 100;
     my $rotation_variation = ($uniforms->{rotationVar} // 0) / 100;
     my $premultiplied = _premultiplied_blend($ctx->{pass});
     my $size_distance = 0 + ($uniforms->{sizeDistance} // 0);
     my $brightness_distance = 0 + ($uniforms->{brightnessDistance} // 0);
-    # KNOWN GAP (this round, reference 0ed489ec): the reference's depth-sorted
-    # alpha-blend draw order and aperture defocus blur are NOT ported -- see
-    # transpiler/ComputedDefs.pm's pointsBillboardRender header comment. This
-    # scanline rasterizer draws in emission order, not depth-sorted, and
-    # `aperture`/`focalDistance` (accepted below, matching python/ruby) have
-    # no visible effect: only the perspective CAMERA and distance-based size/
-    # brightness fade (sizeDistance/brightnessDistance) are ported.
+    my $aperture = 0 + ($uniforms->{aperture} // 0);
+    my $focal_distance = 0 + (defined $uniforms->{focalDistance} ? $uniforms->{focalDistance} : 2);
+    my $legacy_cam = _is_legacy_scatter_camera($uniforms);
+    my ($full_width, $full_height, $target_scale_x, $target_scale_y, $target_shift_x, $target_shift_y);
+    if ($legacy_cam) {
+        ($full_width, $full_height) = ($dest_width + 0.0, $dest_height + 0.0);
+        ($target_scale_x, $target_scale_y, $target_shift_x, $target_shift_y) = (1.0, 1.0, 0.0, 0.0);
+    }
+    else {
+        my $view = resolve_scatter_view($uniforms, $dest_width, $dest_height);
+        ($full_width, $full_height) = ($view->{fullWidth}, $view->{fullHeight});
+        if ($view_mode == 0) {
+            $target_scale_x = $full_width / $dest_width;
+            $target_scale_y = $full_height / $dest_height;
+            $target_shift_x = ($full_width  - 2.0 * $view->{tileOffsetX} - $dest_width)  / $dest_width;
+            $target_shift_y = ($full_height - 2.0 * $view->{tileOffsetY} - $dest_height) / $dest_height;
+        }
+        else {
+            my $m = $view->{projectionMatrix};
+            my $clip_w = -$m->[11] + $m->[15];
+            return { pixels => 0 } unless $clip_w > 0;
+            $target_scale_x = ($m->[0] * $view->{aspect} * $view->{viewTanHalfFov}) / $clip_w;
+            $target_scale_y = ($m->[5] * $view->{viewTanHalfFov}) / $clip_w;
+            $target_shift_x = (-$m->[8] + $m->[12]) / $clip_w;
+            $target_shift_y = (-$m->[9] + $m->[13]) / $clip_w;
+        }
+    }
+    return { pixels => 0 }
+        if $blur_layer == 1 && ($view_mode == 0 || $aperture <= 0 || $blend_mode != 0);
+
     my $inf = 9**9**9;
     my $pixels = 0;
 
     for my $v (0 .. $width * $height - 1) {
-        next if _fract($v * $GOLDEN_RATIO_CONJUGATE) > $threshold;
-        my ($sx, $sy) = ($v % $width, POSIX::floor($v / $width));
+        my $particle_id = $v;
+        if (!$legacy_cam && $blend_mode == 1 && $view_mode != 0 && $order_tex) {
+            my ($osx, $osy) = ($particle_id % $width, POSIX::floor($particle_id / $width));
+            $particle_id = int(texel_fetch_agent($order_tex, $osx, $osy)->[1]);
+        }
+        next if _fract($particle_id * $GOLDEN_RATIO_CONJUGATE) > $threshold;
+        my ($sx, $sy) = ($particle_id % $width, POSIX::floor($particle_id / $width));
         my $pos = texel_fetch_agent($xyz, $sx, $sy);
         next if $pos->[3] < 0.5;
         my $color = texel_fetch_agent($rgba, $sx, $sy);
         my $center = compute_clip_center(@$pos[0 .. 2], $uniforms, $dest_width, $dest_height);
         next unless defined $center;
-        my ($camera_depth, $camera_distance, $projected_scale) = @$center[2, 3, 4];
+        my ($ndc_x, $ndc_y, $camera_depth, $camera_distance, $projected_scale) = @$center;
+        my $center_x = $ndc_x * $target_scale_x + $target_shift_x;
+        my $center_y = $ndc_y * $target_scale_y + $target_shift_y;
+        my $size_noise = billboard_hash($particle_id, $uniforms->{seed} // 0);
+        my $size_mult = 1 - $size_variation * ($size_noise - 0.5);
         my $size_fade = 1;
-        $size_fade = 1 - _smoothstep(0, $size_distance, $camera_distance) if $size_distance > 0;
         my $brightness_fade = 1;
-        $brightness_fade = 1 - _smoothstep(0, $brightness_distance, $camera_distance) if $brightness_distance > 0;
-        next if $brightness_fade <= 0;
-        if ($brightness_fade < 1) {
-            $color = [map { $_ * $brightness_fade } @$color];
+        my $blur_pixels = 0;
+        if ($view_mode != 0) {
+            $size_fade = 1 - _smoothstep(0, $size_distance, $camera_distance) if $size_distance > 0;
+            $brightness_fade = 1 - _smoothstep(0, $brightness_distance, $camera_distance) if $brightness_distance > 0;
+            if (!$legacy_cam) {
+                my $denom = abs($camera_depth);
+                $denom = 0.0025 if $denom < 0.0025;
+                $blur_pixels = ($aperture * abs($camera_depth - $focal_distance)) / $denom;
+                $blur_pixels = 32 if $blur_pixels > 32;
+            }
         }
-        my $size = ($uniforms->{pointSize} // 0) * $projected_scale
-            * (1 - $size_variation * (billboard_hash($v, $uniforms->{seed} // 0) - 0.5))
-            * $size_fade;
-        next unless $size > 0;
+        my $base_size = ($uniforms->{pointSize} // 0) * $size_mult * $projected_scale;
+        my $blur_radius = 0;
+        my $support_radius = 0;
+        my $support_pixels = 0;
+        my $low_weight = 0;
+        my $layer_weight = 1;
+        my $blur_padding = 0;
+        my $size;
+        if ($legacy_cam) {
+            $size = $base_size * $size_fade;
+        }
+        else {
+            my $bs_denom = $base_size > 0.001 ? $base_size : 0.001;
+            $blur_radius = $blur_pixels / $bs_denom;
+            $support_radius = $blur_pixels > 0 ? ($blur_radius > 0.62582015 ? $blur_radius : 0.62582015) : 0;
+            $support_pixels = $blur_pixels > 0 ? ($blur_pixels > $base_size * 0.62582015 ? $blur_pixels : $base_size * 0.62582015) : 0;
+            $low_weight = $blend_mode == 0
+                ? _smoothstep(4, 8, $blur_pixels * $size_fade) * _smoothstep(0.5, 1, $blur_radius)
+                : 0;
+            $layer_weight = $blur_layer == 1 ? $low_weight : 1 - $low_weight;
+            my $proc_pad = $shape_mode == 5 ? 0.04 : 0;
+            $blur_padding = $blur_pixels > 0 ? ($shape_mode == 0 ? 0.5 : $proc_pad) : 0;
+            $size = ($base_size * (1 + 2 * $blur_padding) + 2 * $support_pixels) * $size_fade;
+        }
+        next unless $size > 0 && $brightness_fade > 0 && $layer_weight > 0;
+        my $scale_color = $brightness_fade * $layer_weight;
+        if ($scale_color != 1) {
+            $color = [map { $_ * $scale_color } @$color];
+        }
         my $rotation = $rotation_variation
-            * billboard_hash($v + 1234.5, $uniforms->{seed} // 0) * 6.283185;
+            * billboard_hash($particle_id + 1234.5, $uniforms->{seed} // 0) * 6.283185;
         my ($cos_r, $sin_r) = (cos($rotation), sin($rotation));
-        my ($size_clip_x, $size_clip_y) = ($size / $dest_width, $size / $dest_height);
+        my ($size_clip_x, $size_clip_y) = (($size / $full_width) * $target_scale_x, ($size / $full_height) * $target_scale_y);
+        my $uv_scale = 0.5 + $blur_padding + $support_radius;
         my ($min_x, $max_x, $min_y, $max_y) = ($inf, -$inf, $inf, -$inf);
         for my $corner ([-1, -1], [1, -1], [-1, 1], [1, 1]) {
             my ($rot_x, $rot_y) = (
                 $corner->[0] * $cos_r - $corner->[1] * $sin_r,
                 $corner->[0] * $sin_r + $corner->[1] * $cos_r,
             );
-            my $px = (($center->[0] + $rot_x * $size_clip_x) * 0.5 + 0.5) * $dest_width;
-            my $py = (($center->[1] + $rot_y * $size_clip_y) * 0.5 + 0.5) * $dest_height;
+            my $px = (($center_x + $rot_x * $size_clip_x) * 0.5 + 0.5) * $dest_width;
+            my $py = (($center_y + $rot_y * $size_clip_y) * 0.5 + 0.5) * $dest_height;
             $min_x = $px if $px < $min_x; $max_x = $px if $px > $max_x;
             $min_y = $py if $py < $min_y; $max_y = $py if $py > $max_y;
         }
@@ -422,21 +634,22 @@ sub _billboard_deposit {
         my $row_end = POSIX::ceil($max_y); $row_end = $dest_height - 1 if $row_end >= $dest_height;
 
         for my $gl_row ($row_start .. $row_end) {
-            my $dy = (($gl_row + 0.5) / $dest_height) * 2 - 1 - $center->[1];
+            my $dy = (($gl_row + 0.5) / $dest_height) * 2 - 1 - $center_y;
             my $b = $dy / $size_clip_y;
             my $storage_row = $dest_height - 1 - $gl_row;
             for my $col ($col_start .. $col_end) {
-                my $dx = (($col + 0.5) / $dest_width) * 2 - 1 - $center->[0];
+                my $dx = (($col + 0.5) / $dest_width) * 2 - 1 - $center_x;
                 my $a = $dx / $size_clip_x;
                 my ($offset_x, $offset_y) = (
                     $a * $cos_r + $b * $sin_r,
                     -$a * $sin_r + $b * $cos_r,
                 );
                 next if $offset_x < -1 || $offset_x > 1 || $offset_y < -1 || $offset_y > 1;
-                my $source = _billboard_fragment(
-                    $shape_mode, $sprite, $offset_x * 0.5 + 0.5,
-                    $offset_y * 0.5 + 0.5, $color, $opacity,
-                );
+                my $u = $offset_x * $uv_scale + 0.5;
+                my $sv = $offset_y * $uv_scale + 0.5;
+                my $source = ($view_mode == 0 || $blur_radius <= 0 || !$sprite_mean)
+                    ? _billboard_fragment($shape_mode, $sprite, $u, $sv, $color, $opacity)
+                    : _shade_particle($shape_mode, $sprite, $sprite_mean, $u, $sv, $color, $opacity, $blur_radius);
                 my $offset = ($storage_row * $dest_width + $col) * 4;
                 if ($premultiplied) {
                     my $inverse_alpha = 1 - $source->[3];

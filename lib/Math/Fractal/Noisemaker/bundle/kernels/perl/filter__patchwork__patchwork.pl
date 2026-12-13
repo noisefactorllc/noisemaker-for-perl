@@ -7,7 +7,7 @@ my $run_pixel = sub {
     my $rt = $ctx->rt;
     my $U = $ctx->uniforms;
     my $g = {};
-    my ($lum__vec3, $toSampleUV__vec2, $cellAvgColor3x3__vec2, $main__void);
+    my ($lum__vec3, $sampleInputAt__vec2_ivec2, $cellAvgColor3x3__vec2_ivec2, $main__void);
     my $_retc;
     my $_u_inputTex = $ctx->texture_binding('inputTex');
     my $_u_resolution = exists $U->{'resolution'} ? $U->{'resolution'} : $rt->construct(2, 0.0);
@@ -22,14 +22,18 @@ my $run_pixel = sub {
         $c = $rt->copy($c, 'float');
         return $rt->dot($c, $rt->construct(3, $rt->f(0.21260000000000001), $rt->f(0.71519999999999995), $rt->f(0.0722)));
     };
-    $toSampleUV__vec2 = sub {
-        my ($globalPixelPos) = @_;
+    $sampleInputAt__vec2_ivec2 = sub {
+        my ($globalPixelPos, $maxCoord) = @_;
         $globalPixelPos = $rt->copy($globalPixelPos, 'float');
-        return $rt->component_wise('clamp', $rt->metal_divide($rt->binary('-', $globalPixelPos, $_u_tileOffset, 2, 'float'), $_u_resolution), $rt->f(0), $rt->f(1));
+        $maxCoord = $rt->copy($maxCoord, 'int');
+        my ($coord);
+        $coord = $rt->component_wise('clamp', $rt->binary('-', $rt->construct(2, $rt->component_wise('floor', $globalPixelPos), 'int'), $rt->construct(2, $_u_tileOffset, 'int'), 2, 'int'), $rt->construct(2, $rt->i(0), 'int'), $maxCoord);
+        return $rt->texel_fetch($_u_inputTex, $coord, $rt->i(0));
     };
-    $cellAvgColor3x3__vec2 = sub {
-        my ($centerPx) = @_;
+    $cellAvgColor3x3__vec2_ivec2 = sub {
+        my ($centerPx, $maxCoord) = @_;
         $centerPx = $rt->copy($centerPx, 'float');
+        $maxCoord = $rt->copy($maxCoord, 'int');
         my ($_for0_first, $_for1_first, $i, $j, $p, $sp, $sum);
         $sp = $rt->binary('*', $_u_squareSize, $rt->f(0.25), 1, 'float');
         $sum = $rt->construct(4, $rt->f(0));
@@ -54,22 +58,22 @@ my $run_pixel = sub {
                     last;
                 }
                 $p = $rt->construct(2, $rt->binary('+', $centerPx, $rt->binary('*', $rt->construct_raw(2, $rt->construct(1, $i), $rt->construct(1, $j)), $sp, 2, 'float'), 2, 'float'));
-                scalar do { @{$sum} = map { $rt->f32($_) } @{($rt->binary('+', $sum, $rt->texture($_u_inputTex, $toSampleUV__vec2->($p)), 4, 'float'))}; $sum };
+                scalar do { @{$sum} = map { $rt->f32($_) } @{($rt->binary('+', $sum, $sampleInputAt__vec2_ivec2->($p, $maxCoord), 4, 'float'))}; $sum };
             }
         }
         return $rt->construct(4, $rt->binary('*', $sum, $rt->binary('/', $rt->f(1), $rt->f(9), 1, 'float'), 4, 'float'));
     };
     $main__void = sub {
-        my ($a, $bevelMul, $cellCenter, $cellColor, $cellIdxF, $dBottom, $dLeft, $dMin, $dRight, $dTop, $dh, $edgeNormal, $globalCoord, $h, $hNeighbor, $imgCenter, $lightDir, $localPx, $neighborCenter, $neighborIdx, $relPx, $result, $rimPx, $signTerm, $srcOwn, $topFaceShade, $uv);
+        my ($a, $bevelMul, $cellCenter, $cellColor, $cellIdxF, $dBottom, $dLeft, $dMin, $dRight, $dTop, $dh, $edgeNormal, $globalCoord, $h, $hNeighbor, $imgCenter, $lightDir, $localPx, $maxCoord, $neighborCenter, $neighborIdx, $relPx, $result, $rimPx, $signTerm, $srcOwn, $topFaceShade);
+        $maxCoord = $rt->binary('-', $rt->texture_size($_u_inputTex), $rt->construct(2, $rt->i(1), 'int'), 2, 'int');
         $globalCoord = $rt->construct(2, $rt->binary('+', $rt->swizzle($ctx->{frag_coord}, 'xy'), $_u_tileOffset, 2, 'float'));
-        $uv = $rt->construct(2, $rt->metal_divide($rt->swizzle($ctx->{frag_coord}, 'xy'), $_u_resolution));
-        $srcOwn = $rt->texture($_u_inputTex, $uv);
+        $srcOwn = $rt->texel_fetch($_u_inputTex, $rt->component_wise('clamp', $rt->construct(2, $rt->swizzle($ctx->{frag_coord}, 'xy'), 'int'), $rt->construct(2, $rt->i(0), 'int'), $maxCoord), $rt->i(0));
         $imgCenter = $rt->construct(2, $rt->binary('*', $_u_fullResolution, $rt->f(0.5), 2, 'float'));
         $relPx = $rt->construct(2, $rt->binary('-', $globalCoord, $imgCenter, 2, 'float'));
         $cellIdxF = $rt->component_wise('floor', $rt->metal_divide($relPx, $_u_squareSize));
         $localPx = $rt->construct(2, $rt->binary('-', $relPx, $rt->binary('*', $cellIdxF, $_u_squareSize, 2, 'float'), 2, 'float'));
         $cellCenter = $rt->construct(2, $rt->binary('+', $imgCenter, $rt->binary('*', $rt->binary('+', $cellIdxF, $rt->f(0.5), 2, 'float'), $_u_squareSize, 2, 'float'), 2, 'float'));
-        $cellColor = $rt->swizzle($cellAvgColor3x3__vec2->($cellCenter), 'rgb');
+        $cellColor = $rt->swizzle($cellAvgColor3x3__vec2_ivec2->($cellCenter, $maxCoord), 'rgb');
         $h = $lum__vec3->($cellColor);
         $topFaceShade = $rt->binary('+', $rt->f(0.90000000000000002), $rt->binary('*', $rt->f(0.20000000000000001), $rt->binary('-', $h, $rt->f(0.5), 1, 'float'), 1, 'float'), 1, 'float');
         $rimPx = $rt->binary('*', $rt->f(0.14999999999999999), $_u_squareSize, 1, 'float');
@@ -108,7 +112,7 @@ my $run_pixel = sub {
                 }
             }
             $neighborCenter = $rt->construct(2, $rt->binary('+', $imgCenter, $rt->binary('*', $rt->binary('+', $neighborIdx, $rt->f(0.5), 2, 'float'), $_u_squareSize, 2, 'float'), 2, 'float'));
-            $hNeighbor = $lum__vec3->($rt->swizzle($cellAvgColor3x3__vec2->($neighborCenter), 'rgb'));
+            $hNeighbor = $lum__vec3->($rt->swizzle($cellAvgColor3x3__vec2_ivec2->($neighborCenter, $maxCoord), 'rgb'));
             $dh = $rt->binary('-', $h, $hNeighbor, 1, 'float');
             $a = $rt->component_wise('radians', $_u_lightAngle);
             $lightDir = $rt->construct(2, $rt->component_wise('cos', $a), $rt->component_wise('sin', $a));

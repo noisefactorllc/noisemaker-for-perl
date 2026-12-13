@@ -224,20 +224,131 @@ sub _canonical_compatibility {
         my $vectors = ($source =~ s{\bvec2\s+(u|px|cell|jitter|center|delta|centerGlobal|centerUV|p|sampP|sampN|uv|gc)\s*=\s*([^;]+);}{vec2 $1 = vec2($2);}g);
         die "strokes canonical vector declarations changed\n" unless $vectors == 15;
     }
-    if (defined $canonical_key
-        && $canonical_key eq 'filter/temporalAberration:temporalAberration') {
-        # The pinned CPU oracle's glsl-transpiler lowering evaluates `cur` on
-        # an empty history slot but assigns only the false branch. Preserve
-        # that observable behavior rather than the source GLSL's intended
-        # empty-slot fallback, because render parity is defined by the pinned
-        # generated CPU kernel.
-        my $rewritten = ($source =~ s{
-            slots\[(\d)\]\s*=\s*\(s\.a\s*<\s*0\.5\)\s*\?\s*cur\s*:\s*s\s*;
-        }{if (!(s.a < 0.5)) { slots[$1] = s; }}gx);
-        die "temporalAberration canonical compatibility pattern changed\n"
-            unless $rewritten == 8;
+    if (defined $canonical_key && $canonical_key eq 'points/physical:agent' && index($source, 'float noise2D(') >= 0) {
+        my $lattice_uint = 'uint n = uint(i.x) + uint(i.y) * 57u;';
+        my $lattice_int  = 'int n = int(i.x) + int(i.y) * 57;';
+        my $lattice = index($source, $lattice_uint) >= 0 ? $lattice_uint
+                    : index($source, $lattice_int)  >= 0 ? $lattice_int
+                    : undef;
+        die "points/physical canonical noise lattice pattern changed\n" unless defined $lattice;
+        my $clamped = "i = max(i, vec2(0.0));\n    $lattice";
+        if (index($source, $clamped) < 0) {
+            $source =~ s{\Q$lattice\E}{$clamped};
+        }
     }
-    elsif (defined $canonical_key && $canonical_key eq 'synth3d/flythrough3d:precompute') {
+    if (defined $canonical_key && $canonical_key eq 'filter/chrome:chrome' && index($source, 'vec2 dirPx =') >= 0) {
+        my $ratio = 'mix(1.0, 16.0, smoothness / 100.0)';
+        my $rewritten = ($source =~ s{\Q$ratio\E}{mix(1.0, 16.0, float(float(smoothness) * float(1.0 / 100.0)))}g);
+        die "filter/chrome blur radius source changed\n"
+            unless $rewritten == 1 || index($source, 'float(float(smoothness) * float(1.0 / 100.0))') >= 0;
+    }
+    if (defined $canonical_key && $canonical_key eq 'filter/rotate:rotate') {
+        my $rad = 'rotate2D(-angle * TAU / 360.0)';
+        my $rewritten = ($source =~ s{\Q$rad\E}{rotate2D(float(-angle * float(TAU * float(1.0 / 360.0))))}g);
+        die "filter/rotate angle expression changed\n"
+            unless $rewritten == 1 || index($source, 'rotate2D(float(-angle * float(TAU * float(1.0 / 360.0))))') >= 0;
+    }
+    if (defined $canonical_key && $canonical_key eq 'synth/noise:noise') {
+        my $simplex_x0      = 'vec2 x0 = uv - i + dot(i, C.xx);';
+        my $periodic_legacy = 'return map(cos(p * 6.28318530718), -1.0, 1.0, 0.0, 1.0);';
+        my $periodic_fma    = 'return cos(p * 6.28318530718) * 0.5 + 0.5;';
+        my $periodic_tau    = 'return cos(p * TAU) * 0.5 + 0.5;';
+        my ($periodic_src, $periodic_dst);
+        if (index($source, $periodic_legacy) >= 0) {
+            $periodic_src = $periodic_legacy;
+            $periodic_dst = 'return map(cos(float(p * 6.28318530718)), -1.0, 1.0, 0.0, 1.0);';
+        }
+        elsif (index($source, $periodic_fma) >= 0) {
+            $periodic_src = $periodic_fma;
+            $periodic_dst = 'return cos(float(p * 6.28318530718)) * 0.5 + 0.5;';
+        }
+        elsif (index($source, $periodic_tau) >= 0) {
+            $periodic_src = $periodic_tau;
+            $periodic_dst = 'return cos(float(p * 6.28318530718)) * 0.5 + 0.5;';
+        }
+        my $octave = join("\n",
+            'vec3 generate_octave(vec2 st, vec2 freq, float s, float blend, float layer) {',
+            '    vec3 color = vec3(0.0);',
+            '    color.r = value(st, freq, s, blend);',
+            '    color.g = value(st, freq, s + 10.0, blend);',
+            '    color.b = value(st, freq, s + 20.0, blend);',
+            '    return color;',
+            '}',
+        );
+        my $simplex_uv = "    vec2 uv = st * freq;\n    uv.x += s;";
+        my ($simplex_body)     = $source =~ /(float simplexValue\(vec2 st, vec2 freq, float s, float blend\) \{.*?\n\})/s;
+        my ($simplex_raw_body) = $source =~ /(float simplexRaw\(vec2 st, vec2 freq, float s\) \{.*?\n\})/s;
+        my $legacy_simplex = defined($simplex_body)
+            && index($simplex_body, $simplex_x0) >= 0 && index($simplex_body, $simplex_uv) >= 0;
+        my $raw_simplex = defined($simplex_raw_body)
+            && index($simplex_raw_body, $simplex_x0) >= 0 && index($simplex_raw_body, $simplex_uv) >= 0
+            && defined($simplex_body);
+        if (index($source, 'simplexValueWithUvX(') < 0) {
+            if ((!$legacy_simplex && !$raw_simplex) || !defined($periodic_src) || index($source, $octave) < 0) {
+                die "synth/noise simplex/octave source changed\n";
+            }
+            if ($legacy_simplex) {
+                my $with_uvx = $simplex_body;
+                $with_uvx =~ s/\Qfloat simplexValue(vec2 st, vec2 freq, float s, float blend) {\E/float simplexValueWithUvX(vec2 st, vec2 freq, float uvX, float blend) {/;
+                $with_uvx =~ s/\Q$simplex_uv\E/    vec2 uv = vec2(uvX, float(st.y * freq.y));/;
+                $with_uvx =~ s/\Q$simplex_x0\E/vec2 x0 = vec2(float(uv.x - i.x), float(uv.y - i.y)) + dot(i, C.xx);/;
+                my $wrapper = "float simplexValue(vec2 st, vec2 freq, float s, float blend) {\n"
+                    . "    return simplexValueWithUvX(st, freq, float(float(st.x * freq.x) + s), blend);\n"
+                    . "}";
+                $source =~ s/\Q$simplex_body\E/$with_uvx\n$wrapper/;
+            }
+            else {
+                my $with_uvx = $simplex_raw_body;
+                $with_uvx =~ s/\Qfloat simplexRaw(vec2 st, vec2 freq, float s) {\E/float simplexRawWithUvX(vec2 st, vec2 freq, float uvX) {/;
+                $with_uvx =~ s/\Q$simplex_uv\E/    vec2 uv = vec2(uvX, float(st.y * freq.y));/;
+                $with_uvx =~ s/\Q$simplex_x0\E/vec2 x0 = vec2(float(uv.x - i.x), float(uv.y - i.y)) + dot(i, C.xx);/;
+                my $wrapper = "float simplexRaw(vec2 st, vec2 freq, float s) {\n"
+                    . "    return simplexRawWithUvX(st, freq, float(float(st.x * freq.x) + s));\n"
+                    . "}\n"
+                    . "float simplexValueWithUvX(vec2 st, vec2 freq, float uvX, float blend) {\n"
+                    . "    return periodicFunction(map(simplexRawWithUvX(st, freq, uvX), -1.0, 1.0, 0.0, 1.0) - blend);\n"
+                    . "}";
+                $source =~ s/\Q$simplex_raw_body\E/$with_uvx\n$wrapper/;
+                my $layer = "        vec3 layer = vec3(\n"
+                    . "            simplexRaw(st, baseFreq, octSeed),\n"
+                    . "            simplexRaw(st, baseFreq, octSeed + 10.0),\n"
+                    . "            simplexRaw(st, baseFreq, octSeed + 20.0)\n"
+                    . "        );";
+                if (index($source, 'vec3 multires(') >= 0 && index($source, $layer) < 0) {
+                    die "synth/noise raw octave source changed\n";
+                }
+                my $layer_new = "        float baseX = float(float(st.x * baseFreq.x) + octSeed);\n"
+                    . "        vec3 layer = vec3(\n"
+                    . "            simplexRawWithUvX(st, baseFreq, baseX),\n"
+                    . "            simplexRawWithUvX(st, baseFreq, float(baseX + 10.0)),\n"
+                    . "            simplexRawWithUvX(st, baseFreq, float(baseX + 20.0))\n"
+                    . "        );";
+                $source =~ s/\Q$layer\E/$layer_new/g;
+            }
+            my $octave_new = join("\n",
+                'vec3 generate_octave(vec2 st, vec2 freq, float s, float blend, float layer) {',
+                '    vec3 color = vec3(0.0);',
+                '    if (NOISE_TYPE == 10) {',
+                '        float baseX = float(float(st.x * freq.x) + s);',
+                '        color.r = simplexValueWithUvX(st, freq, baseX, blend);',
+                '        color.g = simplexValueWithUvX(st, freq, float(baseX + 10.0), blend);',
+                '        color.b = simplexValueWithUvX(st, freq, float(baseX + 20.0), blend);',
+                '        return color;',
+                '    }',
+                '    color.r = value(st, freq, s, blend);',
+                '    color.g = value(st, freq, s + 10.0, blend);',
+                '    color.b = value(st, freq, s + 20.0, blend);',
+                '    return color;',
+                '}',
+            );
+            $source =~ s/\Q$periodic_src\E/$periodic_dst/g;
+            $source =~ s/\Q$octave\E/$octave_new/g;
+            $source =~ s/\Qfloat base = map(75.0, 1.0, 100.0, 40.0, 1.0);\E/float base = 10.84848403930664;/g;
+            $source =~ s/\Qfloat base = map(75.0, 1.0, 100.0, 6.0, 0.5);\E/float base = 1.8888888359069824;/g;
+            $source =~ s/\Qfloat base = map(75.0, 1.0, 100.0, 20.0, 3.0);\E/float base = 7.292929649353027;/g;
+        }
+    }
+    if (defined $canonical_key && $canonical_key eq 'synth3d/flythrough3d:precompute') {
         # FractalResult holds exactly three floats. The canonical kernel
         # lowers it to a vec3 (dist, trap, iterRatio as x, y, z), so the Perl
         # kernel follows the same lowering.

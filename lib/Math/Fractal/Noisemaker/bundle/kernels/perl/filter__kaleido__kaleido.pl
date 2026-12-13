@@ -7,7 +7,7 @@ my $run_pixel = sub {
     my $rt = $ctx->rt;
     my $U = $ctx->uniforms;
     my $g = {};
-    my ($loadKernels__void, $circles__vec2_float, $rings__vec2_float, $diamonds__vec2_float, $pcg__uvec3, $prng__vec3, $prng2__vec2, $map__float_float_float_float_float, $periodicFunction__float, $positiveModulo__int_int, $randomFromLatticeWithOffset__vec2_float_ivec2, $constant__vec2_float, $quadratic3__float_float_float_float, $catmullRom3__float_float_float_float, $quadratic3x3Value__vec2_float, $catmullRom3x3Value__vec2_float, $blendBicubic__float_float_float_float_float, $catmullRom4__float_float_float_float_float, $blendLinearOrCosine__float_float_float_int, $mod289_3__vec3, $mod289_2__vec2, $permute3__vec3, $simplexValue__vec2, $sineNoise__vec2_float, $bicubicValue__vec2_float, $catmullRom4x4Value__vec2_float, $value__vec2_float_int, $hsv2rgb__vec3, $rgb2hsv__vec3, $convolve__vec2_float_bool, $desaturate__vec3, $derivatives__vec3_vec2_bool, $sobel__vec3_vec2, $outline__vec3_vec2, $shadow__vec3_vec2, $convolutionKernel__vec3_vec2, $shape__vec2_int_float, $posterize__vec3_float, $pixellate__vec2_float, $getMetric__vec2, $offset__vec2_float, $kaleidoscope__vec2_float_float, $main__void);
+    my ($nm_hash_u32__uint, $nm_hash_uvec2__uvec2, $nm_hash_uvec3__uvec3, $nm_hash_uvec4__uvec4, $nm_pcg3d__uvec3, $nm_hash_to_unorm__uint, $nm_seed_u32__int, $nm_rand_u32__uint_uint, $nm_rand_f32__uint_uint, $nm_lattice_i32__float, $nm_lattice_ivec2__vec2, $nm_lattice_ivec3__vec3, $nm_cell_hash2__ivec2_uint, $nm_cell_hash3__ivec3_uint, $loadKernels__void, $circles__vec2_float, $rings__vec2_float, $diamonds__vec2_float, $map__float_float_float_float_float, $periodicFunction__float, $positiveModulo__int_int, $randomFromLatticeCell__ivec2_int, $constant__vec2_float, $quadratic3__float_float_float_float, $catmullRom3__float_float_float_float, $quadratic3x3Value__vec2_float, $catmullRom3x3Value__vec2_float, $blendBicubic__float_float_float_float_float, $catmullRom4__float_float_float_float_float, $blendLinearOrCosine__float_float_float_int, $mod289_3__vec3, $mod289_2__vec2, $permute3__vec3, $simplexValue__vec2, $sineNoise__vec2_float, $bicubicValue__vec2_float, $catmullRom4x4Value__vec2_float, $value__vec2_float_int, $hsv2rgb__vec3, $rgb2hsv__vec3, $convolve__vec2_float_bool, $desaturate__vec3, $derivatives__vec3_vec2_bool, $sobel__vec3_vec2, $outline__vec3_vec2, $shadow__vec3_vec2, $convolutionKernel__vec3_vec2, $shape__vec2_int_float, $posterize__vec3_float, $pixellate__vec2_float, $getMetric__vec2, $offset__vec2_float, $kaleidoscope__vec2_float_float, $main__void);
     my $_retc;
     my $_u_DIRECTION = exists $U->{'DIRECTION'} ? $U->{'DIRECTION'} : 0;
     my $_u_KERNEL = exists $U->{'KERNEL'} ? $U->{'KERNEL'} : 0;
@@ -30,6 +30,81 @@ my $run_pixel = sub {
     $g->{blur} = $rt->new_array($rt->i(9), 1);
     $g->{edge} = $rt->new_array($rt->i(9), 1);
     $g->{edge2} = $rt->new_array($rt->i(9), 1);
+    $nm_hash_u32__uint = sub {
+        my ($u) = @_;
+        my ($state, $word);
+        $state = $rt->binary('+', $rt->binary('*', $u, $rt->i(747796405), 1, 'uint'), $rt->i(2891336453), 1, 'uint');
+        $word = $rt->binary('*', $rt->binary('^', $rt->binary('>>', $state, $rt->binary('+', $rt->binary('>>', $state, $rt->i(28), 1, 'uint'), $rt->i(4), 1, 'uint'), 1, 'uint'), $state, 1, 'uint'), $rt->i(277803737), 1, 'uint');
+        return $rt->binary('^', $rt->binary('>>', $word, $rt->i(22), 1, 'uint'), $word, 1, 'uint');
+    };
+    $nm_hash_uvec2__uvec2 = sub {
+        my ($v) = @_;
+        $v = $rt->copy($v, 'uint');
+        return $nm_hash_u32__uint->($rt->binary('^', $rt->swizzle($v, 'x'), $nm_hash_u32__uint->($rt->swizzle($v, 'y')), 1, 'uint'));
+    };
+    $nm_hash_uvec3__uvec3 = sub {
+        my ($v) = @_;
+        $v = $rt->copy($v, 'uint');
+        return $nm_hash_u32__uint->($rt->binary('^', $rt->swizzle($v, 'x'), $nm_hash_u32__uint->($rt->binary('^', $rt->swizzle($v, 'y'), $nm_hash_u32__uint->($rt->swizzle($v, 'z')), 1, 'uint')), 1, 'uint'));
+    };
+    $nm_hash_uvec4__uvec4 = sub {
+        my ($v) = @_;
+        $v = $rt->copy($v, 'uint');
+        return $nm_hash_u32__uint->($rt->binary('^', $rt->swizzle($v, 'x'), $nm_hash_u32__uint->($rt->binary('^', $rt->swizzle($v, 'y'), $nm_hash_u32__uint->($rt->binary('^', $rt->swizzle($v, 'z'), $nm_hash_u32__uint->($rt->swizzle($v, 'w')), 1, 'uint')), 1, 'uint')), 1, 'uint'));
+    };
+    $nm_pcg3d__uvec3 = sub {
+        my ($v) = @_;
+        $v = $rt->copy($v, 'uint');
+        scalar do { @{$v} = @{($rt->binary('+', $rt->binary('*', $v, $rt->i(1664525), 3, 'uint'), $rt->i(1013904223), 3, 'uint'))}; $v };
+        $v = $rt->assign_swizzle($v, 'x', $rt->binary('+', $rt->swizzle($v, 'x'), $rt->binary('*', $rt->swizzle($v, 'y'), $rt->swizzle($v, 'z'), 1, 'uint'), 1, 'uint'));
+        $v = $rt->assign_swizzle($v, 'y', $rt->binary('+', $rt->swizzle($v, 'y'), $rt->binary('*', $rt->swizzle($v, 'z'), $rt->swizzle($v, 'x'), 1, 'uint'), 1, 'uint'));
+        $v = $rt->assign_swizzle($v, 'z', $rt->binary('+', $rt->swizzle($v, 'z'), $rt->binary('*', $rt->swizzle($v, 'x'), $rt->swizzle($v, 'y'), 1, 'uint'), 1, 'uint'));
+        scalar do { @{$v} = @{($rt->binary('^', $v, $rt->binary('>>', $v, $rt->i(16), 3, 'uint'), 3, 'uint'))}; $v };
+        $v = $rt->assign_swizzle($v, 'x', $rt->binary('+', $rt->swizzle($v, 'x'), $rt->binary('*', $rt->swizzle($v, 'y'), $rt->swizzle($v, 'z'), 1, 'uint'), 1, 'uint'));
+        $v = $rt->assign_swizzle($v, 'y', $rt->binary('+', $rt->swizzle($v, 'y'), $rt->binary('*', $rt->swizzle($v, 'z'), $rt->swizzle($v, 'x'), 1, 'uint'), 1, 'uint'));
+        $v = $rt->assign_swizzle($v, 'z', $rt->binary('+', $rt->swizzle($v, 'z'), $rt->binary('*', $rt->swizzle($v, 'x'), $rt->swizzle($v, 'y'), 1, 'uint'), 1, 'uint'));
+        return $v;
+    };
+    $nm_hash_to_unorm__uint = sub {
+        my ($h) = @_;
+        return $rt->binary('*', $rt->construct(1, $rt->binary('>>', $h, $rt->i(8), 1, 'uint')), $rt->binary('/', $rt->f(1), $rt->f(16777216), 1, 'float'), 1, 'float');
+    };
+    $nm_seed_u32__int = sub {
+        my ($seed) = @_;
+        return $rt->construct(1, $seed, 'uint');
+    };
+    $nm_rand_u32__uint_uint = sub {
+        my ($seed, $index) = @_;
+        return $nm_hash_uvec2__uvec2->($rt->construct(2, $seed, $index, 'uint'));
+    };
+    $nm_rand_f32__uint_uint = sub {
+        my ($seed, $index) = @_;
+        return $nm_hash_to_unorm__uint->($nm_rand_u32__uint_uint->($seed, $index));
+    };
+    $nm_lattice_i32__float = sub {
+        my ($x) = @_;
+        return $rt->construct(1, $rt->component_wise('floor', $x), 'int');
+    };
+    $nm_lattice_ivec2__vec2 = sub {
+        my ($p) = @_;
+        $p = $rt->copy($p, 'float');
+        return $rt->construct(2, $rt->component_wise('floor', $p), 'int');
+    };
+    $nm_lattice_ivec3__vec3 = sub {
+        my ($p) = @_;
+        $p = $rt->copy($p, 'float');
+        return $rt->construct(3, $rt->component_wise('floor', $p), 'int');
+    };
+    $nm_cell_hash2__ivec2_uint = sub {
+        my ($cell, $seed) = @_;
+        $cell = $rt->copy($cell, 'int');
+        return $nm_hash_uvec3__uvec3->($rt->construct(3, $rt->construct(1, $rt->swizzle($cell, 'x'), 'uint'), $rt->construct(1, $rt->swizzle($cell, 'y'), 'uint'), $seed, 'uint'));
+    };
+    $nm_cell_hash3__ivec3_uint = sub {
+        my ($cell, $seed) = @_;
+        $cell = $rt->copy($cell, 'int');
+        return $nm_hash_uvec4__uvec4->($rt->construct(4, $rt->construct(1, $rt->swizzle($cell, 'x'), 'uint'), $rt->construct(1, $rt->swizzle($cell, 'y'), 'uint'), $rt->construct(1, $rt->swizzle($cell, 'z'), 'uint'), $seed, 'uint'));
+    };
     $loadKernels__void = sub {
         $g->{emboss}->[int($rt->i(0))] = $rt->unary('-', $rt->f(2));
         $g->{emboss}->[int($rt->i(1))] = $rt->unary('-', $rt->f(1));
@@ -98,31 +173,6 @@ my $run_pixel = sub {
         scalar do { @{$st} = map { $rt->f32($_) } @{($rt->binary('*', $st, $freq, 2, 'float'))}; $st };
         return $rt->binary('+', $rt->component_wise('sin', $rt->binary('*', $rt->swizzle($st, 'x'), $rt->f(3.1415926535900001), 1, 'float')), $rt->component_wise('sin', $rt->binary('*', $rt->swizzle($st, 'y'), $rt->f(3.1415926535900001), 1, 'float')), 1, 'float');
     };
-    $pcg__uvec3 = sub {
-        my ($v) = @_;
-        $v = $rt->copy($v, 'uint');
-        scalar do { @{$v} = @{($rt->binary('+', $rt->binary('*', $v, $rt->construct(1, $rt->i(1664525), 'uint'), 3, 'uint'), $rt->construct(1, $rt->i(1013904223), 'uint'), 3, 'uint'))}; $v };
-        $v = $rt->assign_swizzle($v, 'x', $rt->binary('+', $rt->swizzle($v, 'x'), $rt->binary('*', $rt->swizzle($v, 'y'), $rt->swizzle($v, 'z'), 1, 'uint'), 1, 'uint'));
-        $v = $rt->assign_swizzle($v, 'y', $rt->binary('+', $rt->swizzle($v, 'y'), $rt->binary('*', $rt->swizzle($v, 'z'), $rt->swizzle($v, 'x'), 1, 'uint'), 1, 'uint'));
-        $v = $rt->assign_swizzle($v, 'z', $rt->binary('+', $rt->swizzle($v, 'z'), $rt->binary('*', $rt->swizzle($v, 'x'), $rt->swizzle($v, 'y'), 1, 'uint'), 1, 'uint'));
-        scalar do { @{$v} = @{($rt->binary('^', $v, $rt->binary('>>', $v, $rt->construct(1, $rt->i(16), 'uint'), 3, 'uint'), 3, 'uint'))}; $v };
-        $v = $rt->assign_swizzle($v, 'x', $rt->binary('+', $rt->swizzle($v, 'x'), $rt->binary('*', $rt->swizzle($v, 'y'), $rt->swizzle($v, 'z'), 1, 'uint'), 1, 'uint'));
-        $v = $rt->assign_swizzle($v, 'y', $rt->binary('+', $rt->swizzle($v, 'y'), $rt->binary('*', $rt->swizzle($v, 'z'), $rt->swizzle($v, 'x'), 1, 'uint'), 1, 'uint'));
-        $v = $rt->assign_swizzle($v, 'z', $rt->binary('+', $rt->swizzle($v, 'z'), $rt->binary('*', $rt->swizzle($v, 'x'), $rt->swizzle($v, 'y'), 1, 'uint'), 1, 'uint'));
-        return $v;
-    };
-    $prng__vec3 = sub {
-        my ($p) = @_;
-        $p = $rt->copy($p, 'float');
-        return $rt->construct(3, $rt->binary('/', $rt->construct(3, $pcg__uvec3->($rt->construct(3, $p, 'uint'))), $rt->construct(1, $rt->construct(1, $rt->i(4294967295), 'uint')), 3, 'float'));
-    };
-    $prng2__vec2 = sub {
-        my ($p) = @_;
-        $p = $rt->copy($p, 'float');
-        my ($p2);
-        $p2 = $rt->construct(3, $p, $rt->f(0));
-        return $rt->binary('/', $rt->construct(1, $rt->swizzle($pcg__uvec3->($rt->construct(3, $p2, 'uint')), 'x')), $rt->construct(1, $rt->construct(1, $rt->i(4294967295), 'uint')), 1, 'float');
-    };
     $map__float_float_float_float_float = sub {
         my ($value, $inMin, $inMax, $outMin, $outMax) = @_;
         return $rt->binary('+', $outMin, $rt->binary('/', $rt->binary('*', $rt->binary('-', $outMax, $outMin, 1, 'float'), $rt->binary('-', $value, $inMin, 1, 'float'), 1, 'float'), $rt->binary('-', $inMax, $inMin, 1, 'float'), 1, 'float'), 1, 'float');
@@ -140,45 +190,31 @@ my $run_pixel = sub {
         $r = $rt->binary('%', $value, $modulus, 1, 'int');
         return (($rt->binary('<', $r, $rt->i(0))) ? ($rt->binary('+', $r, $modulus, 1, 'int')) : ($r));
     };
-    $randomFromLatticeWithOffset__vec2_float_ivec2 = sub {
-        my ($st, $freq, $offset) = @_;
-        $st = $rt->copy($st, 'float');
-        $offset = $rt->copy($offset, 'int');
-        my ($base, $baseFloor, $denom, $frac, $fracBits, $freqInt, $jitter, $lattice, $prngState, $seedBits, $seedFrac, $seedInt, $state, $xBits, $xCombined, $xi, $yBits, $yi);
-        $lattice = $rt->construct(2, $rt->binary('*', $st, $freq, 2, 'float'));
-        $baseFloor = $rt->component_wise('floor', $lattice);
-        $base = $rt->binary('+', $rt->construct(2, $baseFloor, 'int'), $offset, 2, 'int');
-        $frac = $rt->construct(2, $rt->binary('-', $lattice, $baseFloor, 2, 'float'));
-        $seedInt = $_u_seed;
-        $seedFrac = $rt->f(0);
-        $xCombined = $rt->binary('+', $rt->swizzle($frac, 'x'), $seedFrac, 1, 'float');
-        $xi = $rt->binary('+', $rt->binary('+', $rt->swizzle($base, 'x'), $seedInt, 1, 'int'), $rt->construct(1, $rt->component_wise('floor', $xCombined), 'int'), 1, 'int');
-        $yi = $rt->swizzle($base, 'y');
-        $freqInt = 0;
-        if ($_u_wrap) {
-            $freqInt = $rt->construct(1, $rt->binary('+', $freq, $rt->f(0.5), 1, 'float'), 'int');
-            if ($rt->binary('>', $freqInt, $rt->i(0))) {
-                $xi = $positiveModulo__int_int->($xi, $freqInt);
-                $yi = $positiveModulo__int_int->($yi, $freqInt);
-            }
+    $randomFromLatticeCell__ivec2_int = sub {
+        my ($cell, $freqInt) = @_;
+        $cell = $rt->copy($cell, 'int');
+        my ($denom, $jitter, $prngState, $state, $xi, $yi);
+        $xi = $rt->binary('+', $rt->swizzle($cell, 'x'), $_u_seed, 1, 'int');
+        $yi = $rt->swizzle($cell, 'y');
+        if ((($_u_wrap) && ($rt->binary('>', $freqInt, $rt->i(0))) ? 1 : 0)) {
+            $xi = $positiveModulo__int_int->($xi, $freqInt);
+            $yi = $positiveModulo__int_int->($yi, $freqInt);
         }
-        $xBits = $rt->construct(1, $xi, 'uint');
-        $yBits = $rt->construct(1, $yi, 'uint');
-        $seedBits = $rt->construct(1, $_u_seed, 'uint');
-        $fracBits = $rt->float_bits_to_uint($seedFrac);
-        $jitter = $rt->construct(3, $rt->binary('^', $rt->binary('*', $fracBits, $rt->i(374761393), 1, 'uint'), $rt->i(2654435769), 1, 'uint'), $rt->binary('^', $rt->binary('*', $fracBits, $rt->i(668265263), 1, 'uint'), $rt->i(2135587861), 1, 'uint'), $rt->binary('^', $rt->binary('*', $fracBits, $rt->i(2246822519), 1, 'uint'), $rt->i(2496678324), 1, 'uint'), 'uint');
-        $state = $rt->binary('^', $rt->construct(3, $xBits, $yBits, $seedBits, 'uint'), $jitter, 3, 'uint');
-        $prngState = $pcg__uvec3->($state);
+        $jitter = $rt->construct(3, $rt->i(2654435769), $rt->i(2135587861), $rt->i(2496678324), 'uint');
+        $state = $rt->binary('^', $rt->construct(3, $rt->construct(1, $xi, 'uint'), $rt->construct(1, $yi, 'uint'), $nm_seed_u32__int->($_u_seed), 'uint'), $jitter, 3, 'uint');
+        $prngState = $nm_pcg3d__uvec3->($state);
         $denom = $rt->construct(1, $rt->i(4294967295));
         return $rt->construct(3, $rt->binary('/', $rt->construct(1, $rt->swizzle($prngState, 'x')), $denom, 1, 'float'), $rt->binary('/', $rt->construct(1, $rt->swizzle($prngState, 'y')), $denom, 1, 'float'), $rt->binary('/', $rt->construct(1, $rt->swizzle($prngState, 'z')), $denom, 1, 'float'));
     };
     $constant__vec2_float = sub {
         my ($st, $freq) = @_;
         $st = $rt->copy($st, 'float');
-        my ($rand, $randTime, $scaledTime);
-        $randTime = $randomFromLatticeWithOffset__vec2_float_ivec2->($st, $freq, $rt->construct(2, $rt->i(40), $rt->i(0), 'int'));
-        $scaledTime = $rt->binary('*', $periodicFunction__float->($rt->binary('-', $rt->swizzle($randTime, 'x'), $_u_time, 1, 'float')), $map__float_float_float_float_float->($rt->component_wise('abs', $_u_speed), $rt->f(0), $rt->f(100), $rt->f(0), $rt->f(0.33300000000000002)), 1, 'float');
-        $rand = $randomFromLatticeWithOffset__vec2_float_ivec2->($st, $freq, $rt->construct(2, $rt->i(0), $rt->i(0), 'int'));
+        my ($base, $freqInt, $rand, $randTime, $scaledTime);
+        $base = $nm_lattice_ivec2__vec2->($rt->construct(2, $rt->binary('*', $st, $freq, 2, 'float')));
+        $freqInt = $rt->construct(1, $rt->binary('+', $freq, $rt->f(0.5), 1, 'float'), 'int');
+        $randTime = $randomFromLatticeCell__ivec2_int->($rt->binary('+', $base, $rt->construct(2, $rt->i(40), $rt->i(0), 'int'), 2, 'int'), $freqInt);
+        $scaledTime = $rt->binary('*', $periodicFunction__float->($rt->binary('-', $rt->swizzle($randTime, 'x'), $rt->component_wise('fract', $_u_time), 1, 'float')), $map__float_float_float_float_float->($rt->component_wise('abs', $_u_speed), $rt->f(0), $rt->f(100), $rt->f(0), $rt->f(0.33300000000000002)), 1, 'float');
+        $rand = $randomFromLatticeCell__ivec2_int->($base, $freqInt);
         return $periodicFunction__float->($rt->binary('-', $rt->swizzle($rand, 'y'), $scaledTime, 1, 'float'));
     };
     $quadratic3__float_float_float_float = sub {
@@ -304,14 +340,16 @@ my $run_pixel = sub {
     $sineNoise__vec2_float = sub {
         my ($st, $freq) = @_;
         $st = $rt->copy($st, 'float');
-        my ($dist, $phaseOffset, $rand, $randTime, $sineWave, $waveAmp, $waveFreq, $wavePhase);
+        my ($base, $dist, $freqInt, $phaseOffset, $rand, $randTime, $sineWave, $waveAmp, $waveFreq, $wavePhase);
         scalar do { @{$st} = map { $rt->f32($_) } @{($rt->binary('-', $st, $rt->construct(2, $rt->metal_divide($rt->binary('*', $rt->f(0.5), $rt->swizzle($_u_fullResolution, 'x'), 1, 'float'), $rt->swizzle($_u_fullResolution, 'y')), $rt->f(0.5)), 2, 'float'))}; $st };
-        $rand = $randomFromLatticeWithOffset__vec2_float_ivec2->($st, $freq, $rt->construct(2, $rt->i(20), $rt->i(0), 'int'));
+        $base = $nm_lattice_ivec2__vec2->($rt->construct(2, $rt->binary('*', $st, $freq, 2, 'float')));
+        $freqInt = $rt->construct(1, $rt->binary('+', $freq, $rt->f(0.5), 1, 'float'), 'int');
+        $rand = $randomFromLatticeCell__ivec2_int->($rt->binary('+', $base, $rt->construct(2, $rt->i(20), $rt->i(0), 'int'), 2, 'int'), $freqInt);
         $waveFreq = $rt->binary('*', $rt->swizzle($rand, 'x'), $rt->f(50), 1, 'float');
         $waveAmp = $rt->swizzle($rand, 'y');
         $wavePhase = $rt->binary('*', $rt->swizzle($rand, 'z'), $rt->f(6.2831853071800001), 1, 'float');
-        $randTime = $randomFromLatticeWithOffset__vec2_float_ivec2->($st, $freq, $rt->construct(2, $rt->i(40), $rt->i(0), 'int'));
-        $phaseOffset = $rt->binary('*', $periodicFunction__float->($rt->binary('-', $rt->swizzle($randTime, 'x'), $_u_time, 1, 'float')), $map__float_float_float_float_float->($rt->component_wise('abs', $_u_speed), $rt->f(0), $rt->f(100), $rt->f(0), $rt->f(0.33300000000000002)), 1, 'float');
+        $randTime = $randomFromLatticeCell__ivec2_int->($rt->binary('+', $base, $rt->construct(2, $rt->i(40), $rt->i(0), 'int'), 2, 'int'), $freqInt);
+        $phaseOffset = $rt->binary('*', $periodicFunction__float->($rt->binary('-', $rt->swizzle($randTime, 'x'), $rt->component_wise('fract', $_u_time), 1, 'float')), $map__float_float_float_float_float->($rt->component_wise('abs', $_u_speed), $rt->f(0), $rt->f(100), $rt->f(0), $rt->f(0.33300000000000002)), 1, 'float');
         $dist = $rt->length($st);
         $sineWave = $rt->binary('*', $rt->component_wise('sin', $rt->binary('-', $rt->binary('+', $rt->binary('*', $dist, $waveFreq, 1, 'float'), $wavePhase, 1, 'float'), $phaseOffset, 1, 'float')), $waveAmp, 1, 'float');
         return $periodicFunction__float->($sineWave);
@@ -892,12 +930,12 @@ my $run_pixel = sub {
         $a = $rt->component_wise('atan', $rt->swizzle($st, 'y'), $rt->swizzle($st, 'x'));
         $dir = $rt->f(0.0);
         if ($rt->binary('==', $_u_DIRECTION, $rt->i(1))) {
-            $dir = $rt->unary('-', $_u_time);
+            $dir = $rt->unary('-', $rt->component_wise('fract', $_u_time));
         } else {
             if ($rt->binary('==', $_u_DIRECTION, $rt->i(2))) {
                 $dir = $rt->f(1);
             } else {
-                $dir = $_u_time;
+                $dir = $rt->component_wise('fract', $_u_time);
             }
         }
         $ma = $rt->component_wise('mod', $rt->binary('-', $rt->binary('+', $a, $rt->component_wise('radians', $rt->f(90)), 1, 'float'), $rt->component_wise('radians', $rt->binary('*', $rt->binary('/', $rt->f(360), $sides, 1, 'float'), $dir, 1, 'float')), 1, 'float'), $rt->binary('/', $rt->f(6.2831853071800001), $sides, 1, 'float'));
@@ -916,7 +954,7 @@ my $run_pixel = sub {
         if ($_u_wrap) {
             $lf = $rt->component_wise('floor', $lf);
         }
-        $t = $rt->binary('+', $_u_time, $rt->binary('*', $rt->binary('*', $offset__vec2_float->($uv, $lf), $_u_speed, 1, 'float'), $rt->f(0.01), 1, 'float'), 1, 'float');
+        $t = $rt->binary('+', $rt->component_wise('fract', $_u_time), $rt->binary('*', $rt->binary('*', $offset__vec2_float->($uv, $lf), $_u_speed, 1, 'float'), $rt->f(0.01), 1, 'float'), 1, 'float');
         $blendy = $rt->binary('*', $periodicFunction__float->($t), $map__float_float_float_float_float->($rt->component_wise('abs', $_u_speed), $rt->f(0), $rt->f(100), $rt->f(0), $rt->f(2)), 1, 'float');
         scalar do { @{$uv} = map { $rt->f32($_) } @{($kaleidoscope__vec2_float_float->($uv, $_u_kaleido, $blendy))}; $uv };
         scalar do { @{$color} = map { $rt->f32($_) } @{($rt->texture($_u_inputTex, $uv))}; $color };

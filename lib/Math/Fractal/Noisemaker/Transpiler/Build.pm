@@ -37,7 +37,7 @@ use Math::Fractal::Noisemaker::Portable qw(
 );
 
 our @EXPORT_OK = qw(build run bundle_dir);
-our $STATEFUL_REVISION = 'a024dc3a960cc44af454abc7aebce50456c194e6';
+our $STATEFUL_REVISION = '74aae7c5dd3a641a74131651a82104897d57e2dc';
 
 my $_JSON        = JSON::PP->new->utf8->canonical;
 my $_JSON_PRETTY = JSON::PP->new->utf8->canonical->indent->indent_length(2)->space_after;
@@ -254,7 +254,19 @@ sub build {
         _resolve_shared_enums($eff->{params});
         my $defines = runtime_defines($eff->{params});
         my $source_passes = normalize_passes($eff->{passes});
+        for my $p (@$source_passes) {
+            next unless ref($p->{defines}) eq 'HASH';
+            for my $dname (keys %{ $p->{defines} }) {
+                $defines->{$dname} = 'int' unless exists $defines->{$dname};
+            }
+        }
         if ($authored{$eid}) {
+            for my $ap (@{ $authored{$eid}{passes} || [] }) {
+                next unless ref($ap->{defines}) eq 'HASH';
+                for my $dname (keys %{ $ap->{defines} }) {
+                    $defines->{$dname} = 'int' unless exists $defines->{$dname};
+                }
+            }
             my %seen;
             $source_passes = [map {
                 my $key = $_->{key};
@@ -330,6 +342,9 @@ sub build {
         }
         next if $authored{$eid};
         die "effect $eid has no renderable passes\n" unless @passes;
+        my ($id_ns) = split m{/}, $eid, 2;
+        $eff->{namespace} = $id_ns
+            if !defined $eff->{namespace} || $eff->{namespace} eq '';
         $bundle->{effects}{$eid} = {
             namespace => $eff->{namespace},
             func      => $eff->{func},
@@ -345,7 +360,7 @@ sub build {
             if $eff->{externalTexture};
         $bundle->{effects}{$eid}{paramAliases} = $eff->{paramAliases}
             if $eff->{paramAliases};
-        for my $field (qw(domain outputTex outputTex3d outputGeo loopRole cooperatingGroups starter tiling samplingRadius loopLevel format version)) {
+        for my $field (qw(domain outputTex outputTex3d outputGeo loopRole cooperatingGroups starter tiling tilingReason samplingRadius loopLevel format version)) {
             $bundle->{effects}{$eid}{$field} = $eff->{$field}
                 if defined $eff->{$field};
         }

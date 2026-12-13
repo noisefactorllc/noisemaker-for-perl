@@ -30,7 +30,7 @@ my $run_pixel = sub {
         $gridDepth = $rt->binary('*', $_u_gridScale, $_u_aspectInv, 1, 'float');
         scalar do { @{$g->{outXYZ}} = map { $rt->f32($_) } @{($rt->construct(4, $rt->binary('*', $rt->binary('-', $rt->swizzle($uv, 'x'), $rt->f(0.5), 1, 'float'), $_u_gridScale, 1, 'float'), $rt->binary('+', $rt->binary('*', $elevation, $_u_heightScale, 1, 'float'), $_u_heightOffset, 1, 'float'), $rt->binary('*', $rt->binary('-', $rt->f(0.5), $rt->swizzle($uv, 'y'), 1, 'float'), $gridDepth, 1, 'float'), $rt->f(1)))}; $g->{outXYZ} };
         scalar do { @{$g->{outVel}} = map { $rt->f32($_) } @{($rt->construct(4, $rt->f(0), $rt->f(0), $rt->f(0), $rt->swizzle($rt->texel_fetch($_u_velTex, $coord, $rt->i(0)), 'w')))}; $g->{outVel} };
-        scalar do { @{$g->{outRGBA}} = map { $rt->f32($_) } @{($rt->texture($_u_diffuseTex, $uv))}; $g->{outRGBA} };
+        scalar do { @{$g->{outRGBA}} = map { $rt->f32($_) } @{($rt->construct(4, $rt->binary('/', $rt->component_wise('floor', $rt->construct(4, $rt->binary('+', $rt->construct(4, $rt->binary('*', $rt->texture($_u_diffuseTex, $uv), $rt->f(255), 4, 'float')), $rt->f(0.5), 4, 'float'))), $rt->f(255), 4, 'float')))}; $g->{outRGBA} };
     };
     $main__void->();
     my $_c0 = $g->{outXYZ};

@@ -39,7 +39,7 @@ my @stateful = qw(
 );
 
 my $effects = meta()->{effects};
-is(scalar(keys %$effects), 210, 'bundle exposes the 210-effect canonical catalog');
+is(scalar(keys %$effects), 203, 'bundle exposes the 203-effect canonical catalog');
 is_deeply(
     [sort grep { !defined $effects->{$_}{domain} } keys %$effects],
     [],
@@ -77,13 +77,14 @@ is(
     'iterations',
     'pass repeat metadata is preserved',
 );
+my ($deposit_pass) = grep { ($_->{name} || '') eq 'deposit_0' } @{ $effects->{'render/pointsBillboardRender'}{passes} };
 is_deeply(
-    $effects->{'render/pointsBillboardRender'}{passes}[2]{conditions},
-    { runIf => [{ uniform => 'blendMode', equals => 0 }] },
+    $deposit_pass->{conditions},
+    { runIf => [{ uniform => 'blendMode', equals => 0 }, { uniform => 'viewMode', equals => 0 }] },
     'pass condition metadata is preserved',
 );
 is(
-    $effects->{'points/life'}{passes}[1]{drawBuffers},
+    $effects->{'points/life'}{passes}[2]{drawBuffers},
     4,
     'MRT draw-buffer count is preserved',
 );

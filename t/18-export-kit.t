@@ -33,7 +33,7 @@ close $mfh;
 my $metadata = JSON::PP::decode_json($metadata_content);
 my $effects = $metadata->{effects};
 ok($effects, 'metadata declares effects');
-is(scalar(keys %$effects), 210, 'metadata exposes all 210 bundled effects');
+is(scalar(keys %$effects), 203, 'metadata exposes all 203 bundled effects');
 
 my $bundle_lock_path = File::Spec->catfile($FindBin::Bin, '..', 'lib', 'Math', 'Fractal', 'Noisemaker', 'bundle', 'bundle-lock.json');
 ok(-f $bundle_lock_path, 'bundle-lock.json exists');
@@ -43,6 +43,6 @@ close $bfh;
 my $bundle_lock = JSON::PP::decode_json($bundle_lock_content);
 my $hashes = $bundle_lock->{hashes};
 ok($hashes, 'bundle-lock declares hashes');
-is(scalar(keys %$hashes), 295, 'bundle-lock.json locks all 295 program hashes');
+is(scalar(keys %$hashes), 294, 'bundle-lock.json locks all 294 program hashes');
 
 done_testing();

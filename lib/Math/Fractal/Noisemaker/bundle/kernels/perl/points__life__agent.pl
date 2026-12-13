@@ -28,7 +28,7 @@ my $run_pixel = sub {
     my $_u_rgbaTex = $ctx->texture_binding('rgbaTex');
     my $_u_dataTex = $ctx->texture_binding('dataTex');
     my $_u_forceMatrix = $ctx->texture_binding('forceMatrix');
-    my $_u_inputTex = $ctx->texture_binding('inputTex');
+    my $_u_baseColorTex = $ctx->texture_binding('baseColorTex');
     my $_u_diffuseTex = $ctx->texture_binding('diffuseTex');
     $g->{outXYZ} = $rt->construct(4, 0.0);
     $g->{outVel} = $rt->construct(4, 0.0);
@@ -276,7 +276,7 @@ my $run_pixel = sub {
             scalar do { @{$pos} = map { $rt->f32($_) } @{($rt->component_wise('clamp', $pos, $rt->construct(2, $rt->f(0.001)), $rt->construct(2, $rt->f(0.999))))}; $pos };
         }
         $age = $rt->binary('+', $age, $rt->f(0.016), 1, 'float');
-        scalar do { @{$g->{outXYZ}} = map { $rt->f32($_) } @{($rt->construct(4, $pos, $rt->f(0), $rt->f(1)))}; $g->{outXYZ} };
+        scalar do { @{$g->{outXYZ}} = map { $rt->f32($_) } @{($rt->construct(4, $pos, $rt->f(0), $alive))}; $g->{outXYZ} };
         scalar do { @{$g->{outVel}} = map { $rt->f32($_) } @{($rt->construct(4, $velocity, $age, $seed))}; $g->{outVel} };
         if ($rt->binary('>', $_u_diffuseActive, $rt->f(0.5))) {
             scalar do { @{$g->{outRGBA}} = map { $rt->f32($_) } @{($rt->texture($_u_diffuseTex, $pos))}; $g->{outRGBA} };
@@ -284,7 +284,7 @@ my $run_pixel = sub {
             if ($_u_useTypeColor) {
                 scalar do { @{$g->{outRGBA}} = map { $rt->f32($_) } @{($rt->construct(4, $typeColor__int_int->($rt->construct(1, $typeId, 'int'), $_u_typeCount), $rt->f(1)))}; $g->{outRGBA} };
             } else {
-                scalar do { @{$g->{outRGBA}} = map { $rt->f32($_) } @{($rt->texture($_u_inputTex, $pos))}; $g->{outRGBA} };
+                scalar do { @{$g->{outRGBA}} = map { $rt->f32($_) } @{($rt->texel_fetch($_u_baseColorTex, $coord, $rt->i(0)))}; $g->{outRGBA} };
             }
         }
         scalar do { @{$g->{outData}} = map { $rt->f32($_) } @{($rt->construct(4, $typeId, $mass, $rt->f(0), $rt->f(1)))}; $g->{outData} };

@@ -16,10 +16,12 @@ my $run_pixel = sub {
     my $_u_layoutMode = exists $U->{'layoutMode'} ? $U->{'layoutMode'} : 0;
     my $_u_attrition = exists $U->{'attrition'} ? $U->{'attrition'} : $rt->f(0.0);
     my $_u_resetState = exists $U->{'resetState'} ? $U->{'resetState'} : 0;
+    my $_u_diffuseActive = exists $U->{'diffuseActive'} ? $U->{'diffuseActive'} : $rt->f(0.0);
     my $_u_xyzTex = $ctx->texture_binding('xyzTex');
     my $_u_velTex = $ctx->texture_binding('velTex');
     my $_u_rgbaTex = $ctx->texture_binding('rgbaTex');
     my $_u_inputTex = $ctx->texture_binding('inputTex');
+    my $_u_diffuseTex = $ctx->texture_binding('diffuseTex');
     $g->{outXYZ} = $rt->construct(4, 0.0);
     $g->{outVel} = $rt->construct(4, 0.0);
     $g->{outRGBA} = $rt->construct(4, 0.0);
@@ -39,7 +41,7 @@ my $run_pixel = sub {
         return $rt->construct(2, $hash__uint->($seed), $hash__uint->($rt->binary('+', $seed, $rt->i(1), 1, 'uint')));
     };
     $main__void = sub {
-        my ($a, $agentSeed, $angle, $attritionRate, $center, $centerSeed, $check_seed, $clusterId, $clusterSeed, $needsRespawn, $newCol, $newPos, $pCol, $pPos, $pVel, $r, $radius, $respawnRand, $rnd, $rotRand, $sampledCol, $stateCoord, $strideRand, $t, $texCoord, $texDims, $timeBits, $uv);
+        my ($a, $agentSeed, $angle, $attritionRate, $center, $centerSeed, $check_seed, $clusterId, $clusterSeed, $dCoord, $dDims, $needsRespawn, $newCol, $newPos, $pCol, $pPos, $pVel, $r, $radius, $respawnRand, $rnd, $rotRand, $sampledCol, $stateCoord, $strideRand, $t, $texCoord, $texDims, $timeBits, $uv);
         $stateCoord = $rt->construct(2, $rt->swizzle($ctx->{frag_coord}, 'xy'), 'int');
         $uv = $rt->construct(2, $rt->metal_divide($rt->swizzle($ctx->{frag_coord}, 'xy'), $rt->construct(1, $_u_stateSize)));
         $agentSeed = $rt->binary('+', $rt->construct(1, $rt->binary('+', $rt->swizzle($stateCoord, 'x'), $rt->binary('*', $rt->swizzle($stateCoord, 'y'), $_u_stateSize, 1, 'int'), 1, 'int'), 'uint'), $rt->construct(1, $_u_seed, 'uint'), 1, 'uint');
@@ -108,20 +110,31 @@ my $run_pixel = sub {
                 }
             }
         }
-        $texDims = $rt->texture_size($_u_inputTex);
-        $texCoord = $rt->construct(2, $rt->binary('*', $rt->swizzle($newPos, 'xy'), $rt->construct_raw(2, $rt->construct(2, $texDims)), 2, 'float'), 'int');
-        $sampledCol = $rt->texel_fetch($_u_inputTex, $texCoord, $rt->i(0));
-        $newCol = $rt->construct(4, (($rt->binary('>', $rt->swizzle($sampledCol, 'a'), $rt->f(0))) ? ($sampledCol) : ($rt->construct(4, $rt->f(1)))));
+        $sampledCol = $rt->construct(4, 0.0);
+        $dCoord = $rt->construct(2, 0.0, 'int');
+        $dDims = $rt->construct(2, 0.0, 'int');
+        $texCoord = $rt->construct(2, 0.0, 'int');
+        $texDims = $rt->construct(2, 0.0, 'int');
+        if ($rt->binary('>', $_u_diffuseActive, $rt->f(0.5))) {
+            $dDims = $rt->texture_size($_u_diffuseTex);
+            $dCoord = $rt->component_wise('clamp', $rt->construct(2, $rt->binary('*', $rt->swizzle($newPos, 'xy'), $rt->construct_raw(2, $rt->construct(2, $dDims)), 2, 'float'), 'int'), $rt->construct(2, $rt->i(0), 'int'), $rt->binary('-', $dDims, $rt->i(1), 2, 'int'));
+            scalar do { @{$sampledCol} = map { $rt->f32($_) } @{($rt->texel_fetch($_u_diffuseTex, $dCoord, $rt->i(0)))}; $sampledCol };
+        } else {
+            $texDims = $rt->texture_size($_u_inputTex);
+            $texCoord = $rt->construct(2, $rt->binary('*', $rt->swizzle($newPos, 'xy'), $rt->construct_raw(2, $rt->construct(2, $texDims)), 2, 'float'), 'int');
+            scalar do { @{$sampledCol} = map { $rt->f32($_) } @{($rt->texel_fetch($_u_inputTex, $texCoord, $rt->i(0)))}; $sampledCol };
+        }
+        $newCol = $rt->construct(4, (((($rt->binary('>', $_u_diffuseActive, $rt->f(0.5))) || ($rt->binary('>', $rt->swizzle($sampledCol, 'a'), $rt->f(0))) ? 1 : 0)) ? ($sampledCol) : ($rt->construct(4, $rt->f(1)))));
         $rotRand = $rt->f(0.0);
         $strideRand = $rt->f(0.0);
         if ($needsRespawn) {
             $rotRand = $hash__uint->($rt->binary('+', $agentSeed, $rt->i(100), 1, 'uint'));
             $strideRand = $rt->binary('-', $hash__uint->($rt->binary('+', $agentSeed, $rt->i(101), 1, 'uint')), $rt->f(0.5), 1, 'float');
-            scalar do { @{$g->{outXYZ}} = map { $rt->f32($_) } @{($rt->construct(4, $newPos, $rt->f(1)))}; $g->{outXYZ} };
+            scalar do { @{$g->{outXYZ}} = map { $rt->f32($_) } @{($rt->construct(4, $newPos, $rt->f(2)))}; $g->{outXYZ} };
             scalar do { @{$g->{outVel}} = map { $rt->f32($_) } @{($rt->construct(4, $rt->f(0), $rt->f(0), $rotRand, $strideRand))}; $g->{outVel} };
             scalar do { @{$g->{outRGBA}} = map { $rt->f32($_) } @{($newCol)}; $g->{outRGBA} };
         } else {
-            scalar do { @{$g->{outXYZ}} = map { $rt->f32($_) } @{($pPos)}; $g->{outXYZ} };
+            scalar do { @{$g->{outXYZ}} = map { $rt->f32($_) } @{($rt->construct(4, $rt->swizzle($pPos, 'xyz'), $rt->f(1)))}; $g->{outXYZ} };
             scalar do { @{$g->{outVel}} = map { $rt->f32($_) } @{($pVel)}; $g->{outVel} };
             scalar do { @{$g->{outRGBA}} = map { $rt->f32($_) } @{($pCol)}; $g->{outRGBA} };
         }

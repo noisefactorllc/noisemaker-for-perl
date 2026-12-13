@@ -5,23 +5,37 @@ package Math::Fractal::Noisemaker::Iteration;
 use strict;
 use warnings;
 use Exporter 'import';
+use POSIX ();
 use Scalar::Util ();
 
 our @EXPORT_OK = qw(
+    STEPS_PER_LOOP
     compute_iteration_groups
     cooperating_group_for
     group_owner_state_size
     is_particle_state_name
     iteration_delta_time
+    iteration_time
     shared_global_texture
     wrap01
 );
 
-sub iteration_delta_time { 1 / 600 }
+use constant STEPS_PER_LOOP => 600;
+
+sub iteration_delta_time { 1 / STEPS_PER_LOOP }
 
 sub wrap01 {
     my ($value) = @_;
     return $value - int($value) + ($value < 0 && $value != int($value) ? 1 : 0);
+}
+
+sub iteration_time {
+    my ($time, $remaining, $legacy_1x) = @_;
+    if ($legacy_1x) {
+        return wrap01($time - $remaining * iteration_delta_time());
+    }
+    my $index = POSIX::floor($time * STEPS_PER_LOOP + 1e-6) - $remaining;
+    return (($index % STEPS_PER_LOOP) + STEPS_PER_LOOP) % STEPS_PER_LOOP / STEPS_PER_LOOP;
 }
 
 sub is_particle_state_name {
@@ -85,12 +99,14 @@ sub _declares_xyz {
     return exists(($definition->{textures} || {})->{global_xyz}) ? 1 : 0;
 }
 
+my %PARTICLE_INPUTS = map { $_ => 1 } qw(inputXyz inputVel inputRgba);
+
 sub _references_particle_state {
     my ($step, $effects) = @_;
     my $definition = _definition($step, $effects);
     for my $pass (@{ $definition->{passes} || [] }) {
         for my $name (values %{ $pass->{inputs} || {} }, values %{ $pass->{outputs} || {} }) {
-            return 1 if is_particle_state_name($name);
+            return 1 if is_particle_state_name($name) || (defined $name && !ref $name && $PARTICLE_INPUTS{$name});
         }
     }
     return 0;
@@ -156,9 +172,23 @@ sub group_owner_state_size {
     return $coerce ? $coerce->($spec, $owner->{params}{stateSize}) : $owner->{params}{stateSize};
 }
 
+sub _positive_iterations {
+    my ($step, $effects, $iteration_count) = @_;
+    if (ref $iteration_count eq 'CODE') {
+        my $v = $iteration_count->($step);
+        return _positive_param($v);
+    }
+    my $params = $step->{params} || {};
+    return _positive_param($params->{iterationCount}) if exists $params->{iterationCount};
+    my $spec = (_definition($step, $effects)->{params} || {})->{iterationCount};
+    return ref $spec eq 'HASH' ? _positive_param($spec->{default}) : 0;
+}
+
 sub compute_iteration_groups {
-    my ($steps, $effects) = @_;
+    my ($steps, $effects, %opt) = @_;
     $effects ||= {};
+    my $legacy_1x       = $opt{legacy_1x} ? 1 : 0;
+    my $iteration_count = $opt{iteration_count};
     my @groups;
     my $open;
     my $open_loop;
@@ -166,6 +196,19 @@ sub compute_iteration_groups {
         return unless $open;
         push @groups, $open;
         $open = undef;
+    };
+    my $with_animated_input = sub {
+        my ($group_steps) = @_;
+        my $previous = $groups[-1];
+        if ($previous
+            && @{ $previous->{steps} } == 1
+            && !$previous->{iterated}
+            && _is_animated_image_generator($previous->{steps}[0], $effects)
+            && _positive_iterations($group_steps->[0], $effects, $iteration_count)) {
+            pop @groups;
+            return [ $previous->{steps}[0], @$group_steps ];
+        }
+        return $group_steps;
     };
 
     for my $step (@$steps) {
@@ -177,7 +220,8 @@ sub compute_iteration_groups {
             die "Nested loop iteration groups are not supported\n" if $role eq 'begin';
             push @{ $open_loop->{steps} }, $step;
             if ($role eq 'end') {
-                push @groups, { steps => $open_loop->{steps}, iterated => 1, loop => 1 };
+                my $loop_steps = $legacy_1x ? $open_loop->{steps} : $with_animated_input->($open_loop->{steps});
+                push @groups, { steps => $loop_steps, iterated => 1, loop => 1 };
                 $open_loop = undef;
             }
             next;
@@ -195,19 +239,7 @@ sub compute_iteration_groups {
         }
         if (_declares_xyz($step, $effects)) {
             $close->();
-            # The authority renders the whole chain every frame, and pointsEmit colors each
-            # agent it spawns from its input at that frame's time. An animated image generator
-            # that feeds the group therefore re-runs with it, once per iteration.
-            my $previous = $groups[-1];
-            if (_positive_param($step->{params}{iterationCount})
-                && $previous && @{ $previous->{steps} } == 1
-                && !$previous->{iterated}
-                && _is_animated_image_generator($previous->{steps}[0], $effects)) {
-                pop @groups;
-                $open = { steps => [ $previous->{steps}[0], $step ], iterated => _iterated($step, $effects) };
-                next;
-            }
-            $open = { steps => [$step], iterated => _iterated($step, $effects) };
+            $open = { steps => $with_animated_input->([$step]), iterated => _iterated($step, $effects) };
             next;
         }
         if ($open && _references_particle_state($step, $effects)) {
@@ -221,7 +253,7 @@ sub compute_iteration_groups {
         my $previous = $groups[-1];
         if (!$open
             && ($step->{effect_id} // '') eq 'filter3d/flow3d'
-            && _positive_param($step->{params}{iterationCount})
+            && _positive_iterations($step, $effects, $iteration_count)
             && $previous
             && @{ $previous->{steps} } == 1
             && ($previous->{steps}[0]{effect_id} // '') eq 'synth3d/noise3d'
@@ -231,7 +263,13 @@ sub compute_iteration_groups {
             next;
         }
         $close->();
-        push @groups, { steps => [$step], iterated => _iterated($step, $effects) };
+        my $iterated = _iterated($step, $effects);
+        my $domain   = _definition($step, $effects)->{domain} || 'image';
+        my $image_history = !$legacy_1x && $iterated && $domain eq 'image';
+        push @groups, {
+            steps    => ($image_history ? $with_animated_input->([$step]) : [$step]),
+            iterated => $iterated,
+        };
     }
     die "loopBegin has no matching loopEnd\n" if $open_loop;
     $close->();

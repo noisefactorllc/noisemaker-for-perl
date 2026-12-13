@@ -62,10 +62,10 @@ sub err_str {
 # --- compiler: resolution + surface split ------------------------------------
 
 {
-    my $plan = compile_dsl("search synth, mixer\nnoise().cellSplit(tex: o1).write(o0)\nrender(o0)", $effects);
+    my $plan = compile_dsl("search synth, mixer\nnoise().cellSplit(blendTex: o1).write(o0)\nrender(o0)", $effects);
     my $step = $plan->{chains}[0]{steps}[1];
     is($step->{effect_id}, 'mixer/cellSplit', 'compile: effect id resolved through search');
-    is_deeply($step->{surfaces}{tex}, ['surface', 'o1'], 'compile: surface param split to marker');
+    is_deeply($step->{surfaces}{blendTex}, ['surface', 'o1'], 'compile: surface param split to marker');
 }
 
 {
