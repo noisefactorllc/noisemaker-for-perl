@@ -34886,7 +34886,7 @@
    "provenance" : {
       "base" : "https://shaders.noisedeck.app",
       "source" : "shaders.noisedeck.app CDN",
-      "statefulRevision" : "74aae7c5dd3a641a74131651a82104897d57e2dc",
-      "version" : "2.0.0-pre.22"
+      "statefulRevision" : "50d8877f11a9870994274e0213eebb9b06729733",
+      "version" : "2.0.0-pre.23"
    }
 }

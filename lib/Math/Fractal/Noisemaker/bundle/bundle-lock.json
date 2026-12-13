@@ -296,6 +296,6 @@
     "synth3d/shape3d:precompute": "53b240191c2f0d2e61b5dacecb532ecd3b8aad3973bbf8e38d8712073d50d14f"
   },
   "source": "https://shaders.noisedeck.app",
-  "statefulRevision": "74aae7c5dd3a641a74131651a82104897d57e2dc",
-  "version": "2.0.0-pre.22"
+  "statefulRevision": "50d8877f11a9870994274e0213eebb9b06729733",
+  "version": "2.0.0-pre.23"
 }

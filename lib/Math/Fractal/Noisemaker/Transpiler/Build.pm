@@ -37,7 +37,7 @@ use Math::Fractal::Noisemaker::Portable qw(
 );
 
 our @EXPORT_OK = qw(build run bundle_dir);
-our $STATEFUL_REVISION = '74aae7c5dd3a641a74131651a82104897d57e2dc';
+our $STATEFUL_REVISION = '50d8877f11a9870994274e0213eebb9b06729733';
 
 my $_JSON        = JSON::PP->new->utf8->canonical;
 my $_JSON_PRETTY = JSON::PP->new->utf8->canonical->indent->indent_length(2)->space_after;
