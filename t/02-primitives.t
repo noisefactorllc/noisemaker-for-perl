@@ -131,9 +131,6 @@ for my $fmt (qw(rgba32f rgba32float)) {
     is_deeply($full->data, \@before, "$fmt quantization preserves float32 data");
 }
 
-# --- PNG decode: every documented color type and row filter ---
-# The decoder must handle the whole documented input set, not only the
-# filter-0 RGBA images this package's own encoder writes.
 use Compress::Zlib ();
 
 sub png_chunk {
@@ -154,8 +151,6 @@ sub png_paeth {
     return $upper_left;
 }
 
-# Encode unfiltered samples ($w * $h * bytes-per-pixel bytes, row major) as an
-# 8-bit PNG, applying $filters[$row % @$filters] to each row.
 sub png_from_samples {
     my (%arg) = @_;
     my ($w, $h, $color_type, $samples, $filters) = @arg{qw(w h color_type samples filters)};
@@ -187,7 +182,6 @@ sub png_from_samples {
     return $png;
 }
 
-# RGBA: one row per filter type, expected bytes are the samples themselves.
 {
     my ($w, $h) = (4, 5);
     my @samples = map { (17 * $_ + 31) % 256 } 0 .. $w * $h * 4 - 1;
@@ -199,7 +193,6 @@ sub png_from_samples {
         'decode RGBA with all five row filters');
 }
 
-# Grayscale plus a tRNS gray key.
 {
     my ($w, $h) = (5, 3);
     my @samples = (10, 250, 40, 90, 200, 11, 12, 13, 14, 15, 90, 91, 92, 93, 94);
@@ -213,7 +206,6 @@ sub png_from_samples {
         'decode grayscale with tRNS key');
 }
 
-# True-color (RGB) plus a tRNS key triple.
 {
     my ($w, $h) = (3, 2);
     my @samples = (1, 2, 3, 4, 5, 6, 7, 8, 9, 7, 8, 9, 10, 11, 12, 13, 14, 15);
@@ -230,7 +222,6 @@ sub png_from_samples {
         'decode RGB with tRNS key');
 }
 
-# Indexed palette with per-index alpha, and gray+alpha.
 {
     my @palette = map { (7 * $_ + 3) % 256 } 0 .. 11;
     my @samples = (0, 1, 2, 3, 1, 0);

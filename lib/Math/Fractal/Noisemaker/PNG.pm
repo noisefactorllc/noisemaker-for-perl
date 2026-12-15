@@ -106,34 +106,29 @@ sub _bounded_inflate {
     return $out;
 }
 
-# Unfilter one scanline. $raw holds the filtered row bytes (filter byte
-# already consumed) and $prev the decoded row above, or '' on the first row.
-# Filters 1 to 4 predict from earlier samples, so each needs one sequential
-# pass over the row; that pass reads and writes a row-local array instead of
-# the whole decoded image.
 sub _unfilter_row {
     my ($raw, $filter, $prev, $bpp) = @_;
     my $stride = length $raw;
     my @row = unpack('C*', $raw);
-    if ($filter == 1) {    # Sub
+    if ($filter == 1) {
         for (my $x = $bpp; $x < $stride; $x++) {
             $row[$x] = ($row[$x] + $row[$x - $bpp]) & 0xFF;
         }
         return pack('C*', @row);
     }
-    my @up = length($prev) == $stride ? unpack('C*', $prev) : (0) x $stride;
-    if ($filter == 2) {    # Up
+    my @up = unpack('C*', $prev);
+    if ($filter == 2) {
         for my $x (0 .. $stride - 1) {
             $row[$x] = ($row[$x] + $up[$x]) & 0xFF;
         }
     }
-    elsif ($filter == 3) {    # Average
+    elsif ($filter == 3) {
         for my $x (0 .. $stride - 1) {
             my $left = $x >= $bpp ? $row[$x - $bpp] : 0;
             $row[$x] = ($row[$x] + (($left + $up[$x]) >> 1)) & 0xFF;
         }
     }
-    else {    # Paeth
+    else {
         for my $x (0 .. $stride - 1) {
             my $left = $x >= $bpp ? $row[$x - $bpp] : 0;
             my $ul   = $x >= $bpp ? $up[$x - $bpp] : 0;
@@ -152,12 +147,8 @@ sub _decode_scanlines {
     die "PNG decompressed data exceeds the expected scanline length or is invalid: $@" if $@;
     die "PNG scanline data has an invalid length\n" if length($filtered) != $expected;
 
-    # Unfilter one row at a time. Filter 0 (the filter this encoder writes and
-    # the most common one in the wild) is a plain row copy, so it runs at
-    # string speed; the predicting filters need one sequential pass over the
-    # row, which works on a row-local array instead of the whole image.
     my $decoded = '';
-    my $prev    = '';
+    my $prev    = "\x00" x $stride;
     for my $y (0 .. $height - 1) {
         my $source_row = $y * ($stride + 1);
         my $filter = ord substr($filtered, $source_row, 1);
@@ -271,8 +262,6 @@ sub decode_png {
     }
 
     my $decoded = _decode_scanlines(join('', @idat_chunks), $width, $height, $components);
-    # RGBA rows are already in output order and cannot carry tRNS, so the
-    # decoded bytes are the image bytes.
     my $bytes = $decoded;
     if ($color_type != 6) {
         my @source = unpack('C*', $decoded);
@@ -296,7 +285,6 @@ sub decode_png {
                 my $a = (defined $transparency && $index < @trns) ? $trns[$index] : 255;
                 push @out, @pal[$index * 3 .. $index * 3 + 2], $a;
             }
-            # color type 4: gray plus alpha (the only remaining type here)
             else {
                 my $value = $source[$offset];
                 push @out, $value, $value, $value, $source[$offset + 1];
