@@ -106,6 +106,43 @@ sub _bounded_inflate {
     return $out;
 }
 
+# Unfilter one scanline. $raw holds the filtered row bytes (filter byte
+# already consumed) and $prev the decoded row above, or '' on the first row.
+# Filters 1 to 4 predict from earlier samples, so each needs one sequential
+# pass over the row; that pass reads and writes a row-local array instead of
+# the whole decoded image.
+sub _unfilter_row {
+    my ($raw, $filter, $prev, $bpp) = @_;
+    my $stride = length $raw;
+    my @row = unpack('C*', $raw);
+    if ($filter == 1) {    # Sub
+        for (my $x = $bpp; $x < $stride; $x++) {
+            $row[$x] = ($row[$x] + $row[$x - $bpp]) & 0xFF;
+        }
+        return pack('C*', @row);
+    }
+    my @up = length($prev) == $stride ? unpack('C*', $prev) : (0) x $stride;
+    if ($filter == 2) {    # Up
+        for my $x (0 .. $stride - 1) {
+            $row[$x] = ($row[$x] + $up[$x]) & 0xFF;
+        }
+    }
+    elsif ($filter == 3) {    # Average
+        for my $x (0 .. $stride - 1) {
+            my $left = $x >= $bpp ? $row[$x - $bpp] : 0;
+            $row[$x] = ($row[$x] + (($left + $up[$x]) >> 1)) & 0xFF;
+        }
+    }
+    else {    # Paeth
+        for my $x (0 .. $stride - 1) {
+            my $left = $x >= $bpp ? $row[$x - $bpp] : 0;
+            my $ul   = $x >= $bpp ? $up[$x - $bpp] : 0;
+            $row[$x] = ($row[$x] + _paeth($left, $up[$x], $ul)) & 0xFF;
+        }
+    }
+    return pack('C*', @row);
+}
+
 sub _decode_scanlines {
     my ($compressed, $width, $height, $bpp) = @_;
     my $stride   = $width * $bpp;
@@ -115,28 +152,21 @@ sub _decode_scanlines {
     die "PNG decompressed data exceeds the expected scanline length or is invalid: $@" if $@;
     die "PNG scanline data has an invalid length\n" if length($filtered) != $expected;
 
-    my @filt = unpack('C*', $filtered);
-    my @decoded = (0) x ($stride * $height);
+    # Unfilter one row at a time. Filter 0 (the filter this encoder writes and
+    # the most common one in the wild) is a plain row copy, so it runs at
+    # string speed; the predicting filters need one sequential pass over the
+    # row, which works on a row-local array instead of the whole image.
+    my $decoded = '';
+    my $prev    = '';
     for my $y (0 .. $height - 1) {
         my $source_row = $y * ($stride + 1);
-        my $target_row = $y * $stride;
-        my $filter = $filt[$source_row];
+        my $filter = ord substr($filtered, $source_row, 1);
         die "Unsupported PNG row filter $filter\n" if $filter > 4;
-        for my $x (0 .. $stride - 1) {
-            my $raw  = $filt[$source_row + $x + 1];
-            my $left = $x >= $bpp ? $decoded[$target_row + $x - $bpp] : 0;
-            my $up   = $y > 0     ? $decoded[$target_row + $x - $stride] : 0;
-            my $ul   = ($y > 0 && $x >= $bpp) ? $decoded[$target_row + $x - $stride - $bpp] : 0;
-            my $predictor =
-                  $filter == 0 ? 0
-                : $filter == 1 ? $left
-                : $filter == 2 ? $up
-                : $filter == 3 ? (($left + $up) >> 1)
-                :                _paeth($left, $up, $ul);
-            $decoded[$target_row + $x] = ($raw + $predictor) & 0xFF;
-        }
+        my $raw = substr($filtered, $source_row + 1, $stride);
+        $decoded .= $filter == 0 ? $raw : _unfilter_row($raw, $filter, $prev, $bpp);
+        $prev = substr($decoded, $y * $stride, $stride);
     }
-    return \@decoded;
+    return $decoded;
 }
 
 # Decode a non-interlaced, 8-bit PNG into a Surface (RGBA float32, top-down).
@@ -241,35 +271,40 @@ sub decode_png {
     }
 
     my $decoded = _decode_scanlines(join('', @idat_chunks), $width, $height, $components);
-    my @trns = defined $transparency ? unpack('C*', $transparency) : ();
-    my @pal  = defined $palette      ? unpack('C*', $palette)      : ();
-    my @out;
-    for my $pixel (0 .. $width * $height - 1) {
-        my $source = $pixel * $components;
-        if ($color_type == 0) {
-            my $value = $decoded->[$source];
-            push @out, $value, $value, $value, ($value == $transparent_gray ? 0 : 255);
+    # RGBA rows are already in output order and cannot carry tRNS, so the
+    # decoded bytes are the image bytes.
+    my $bytes = $decoded;
+    if ($color_type != 6) {
+        my @source = unpack('C*', $decoded);
+        my @trns = defined $transparency ? unpack('C*', $transparency) : ();
+        my @pal  = defined $palette      ? unpack('C*', $palette)      : ();
+        my @out;
+        for my $pixel (0 .. $width * $height - 1) {
+            my $offset = $pixel * $components;
+            if ($color_type == 0) {
+                my $value = $source[$offset];
+                push @out, $value, $value, $value, ($value == $transparent_gray ? 0 : 255);
+            }
+            elsif ($color_type == 2) {
+                my ($r, $g, $b) = @source[$offset .. $offset + 2];
+                my $a = ($r == $transparent_red && $g == $transparent_green && $b == $transparent_blue) ? 0 : 255;
+                push @out, $r, $g, $b, $a;
+            }
+            elsif ($color_type == 3) {
+                my $index = $source[$offset];
+                die "PNG palette index $index is out of range\n" if $index * 3 + 2 >= @pal;
+                my $a = (defined $transparency && $index < @trns) ? $trns[$index] : 255;
+                push @out, @pal[$index * 3 .. $index * 3 + 2], $a;
+            }
+            # color type 4: gray plus alpha (the only remaining type here)
+            else {
+                my $value = $source[$offset];
+                push @out, $value, $value, $value, $source[$offset + 1];
+            }
         }
-        elsif ($color_type == 2) {
-            my ($r, $g, $b) = @{$decoded}[$source .. $source + 2];
-            my $a = ($r == $transparent_red && $g == $transparent_green && $b == $transparent_blue) ? 0 : 255;
-            push @out, $r, $g, $b, $a;
-        }
-        elsif ($color_type == 3) {
-            my $index = $decoded->[$source];
-            die "PNG palette index $index is out of range\n" if $index * 3 + 2 >= @pal;
-            my $a = (defined $transparency && $index < @trns) ? $trns[$index] : 255;
-            push @out, @pal[$index * 3 .. $index * 3 + 2], $a;
-        }
-        elsif ($color_type == 4) {
-            my $value = $decoded->[$source];
-            push @out, $value, $value, $value, $decoded->[$source + 1];
-        }
-        else {
-            push @out, @{$decoded}[$source .. $source + 3];
-        }
+        $bytes = pack('C*', @out);
     }
-    return Math::Fractal::Noisemaker::Surface->from_rgba8($width, $height, pack('C*', @out));
+    return Math::Fractal::Noisemaker::Surface->from_rgba8($width, $height, $bytes);
 }
 
 1;

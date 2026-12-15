@@ -131,4 +131,134 @@ for my $fmt (qw(rgba32f rgba32float)) {
     is_deeply($full->data, \@before, "$fmt quantization preserves float32 data");
 }
 
+# --- PNG decode: every documented color type and row filter ---
+# The decoder must handle the whole documented input set, not only the
+# filter-0 RGBA images this package's own encoder writes.
+use Compress::Zlib ();
+
+sub png_chunk {
+    my ($type, $data) = @_;
+    $data = '' unless defined $data;
+    my $body = $type . $data;
+    return pack('N', length $data) . $body . pack('N', Compress::Zlib::crc32($body));
+}
+
+sub png_paeth {
+    my ($left, $up, $upper_left) = @_;
+    my $estimate = $left + $up - $upper_left;
+    my $ld = abs($estimate - $left);
+    my $ud = abs($estimate - $up);
+    my $uld = abs($estimate - $upper_left);
+    return $left if $ld <= $ud && $ld <= $uld;
+    return $up   if $ud <= $uld;
+    return $upper_left;
+}
+
+# Encode unfiltered samples ($w * $h * bytes-per-pixel bytes, row major) as an
+# 8-bit PNG, applying $filters[$row % @$filters] to each row.
+sub png_from_samples {
+    my (%arg) = @_;
+    my ($w, $h, $color_type, $samples, $filters) = @arg{qw(w h color_type samples filters)};
+    my $bpp    = $arg{bpp};
+    my $stride = $w * $bpp;
+    my $stream = '';
+    for my $y (0 .. $h - 1) {
+        my $filter = $filters->[$y % @$filters];
+        my @row;
+        for my $x (0 .. $stride - 1) {
+            my $left = $x >= $bpp ? $samples->[$y * $stride + $x - $bpp] : 0;
+            my $up   = $y > 0 ? $samples->[($y - 1) * $stride + $x] : 0;
+            my $ul   = ($y > 0 && $x >= $bpp) ? $samples->[($y - 1) * $stride + $x - $bpp] : 0;
+            my $predictor = $filter == 0 ? 0
+                : $filter == 1 ? $left
+                : $filter == 2 ? $up
+                : $filter == 3 ? (($left + $up) >> 1)
+                :                png_paeth($left, $up, $ul);
+            push @row, ($samples->[$y * $stride + $x] - $predictor) & 0xFF;
+        }
+        $stream .= pack('C', $filter) . pack('C*', @row);
+    }
+    my $png = pack('C*', 137, 80, 78, 71, 13, 10, 26, 10)
+        . png_chunk('IHDR', pack('N N C C C C C', $w, $h, 8, $color_type, 0, 0, 0));
+    $png .= png_chunk('PLTE', $arg{palette}) if defined $arg{palette};
+    $png .= png_chunk('tRNS', $arg{trns})    if defined $arg{trns};
+    $png .= png_chunk('IDAT', Compress::Zlib::compress($stream, 9))
+        . png_chunk('IEND');
+    return $png;
+}
+
+# RGBA: one row per filter type, expected bytes are the samples themselves.
+{
+    my ($w, $h) = (4, 5);
+    my @samples = map { (17 * $_ + 31) % 256 } 0 .. $w * $h * 4 - 1;
+    my $png = png_from_samples(
+        w => $w, h => $h, color_type => 6, bpp => 4,
+        samples => \@samples, filters => [ 0, 1, 2, 3, 4 ],
+    );
+    is(decode_png($png)->to_rgba8, pack('C*', @samples),
+        'decode RGBA with all five row filters');
+}
+
+# Grayscale plus a tRNS gray key.
+{
+    my ($w, $h) = (5, 3);
+    my @samples = (10, 250, 40, 90, 200, 11, 12, 13, 14, 15, 90, 91, 92, 93, 94);
+    my $png = png_from_samples(
+        w => $w, h => $h, color_type => 0, bpp => 1,
+        samples => \@samples, filters => [ 2, 4, 1 ], trns => pack('n', 90),
+    );
+    my @expected;
+    for my $v (@samples) { push @expected, $v, $v, $v, ($v == 90 ? 0 : 255) }
+    is(decode_png($png)->to_rgba8, pack('C*', @expected),
+        'decode grayscale with tRNS key');
+}
+
+# True-color (RGB) plus a tRNS key triple.
+{
+    my ($w, $h) = (3, 2);
+    my @samples = (1, 2, 3, 4, 5, 6, 7, 8, 9, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    my $png = png_from_samples(
+        w => $w, h => $h, color_type => 2, bpp => 3,
+        samples => \@samples, filters => [ 3, 4 ], trns => pack('n n n', 7, 8, 9),
+    );
+    my @expected;
+    for my $pixel (0 .. $w * $h - 1) {
+        my ($r, $g, $b) = @samples[$pixel * 3 .. $pixel * 3 + 2];
+        push @expected, $r, $g, $b, ($r == 7 && $g == 8 && $b == 9) ? 0 : 255;
+    }
+    is(decode_png($png)->to_rgba8, pack('C*', @expected),
+        'decode RGB with tRNS key');
+}
+
+# Indexed palette with per-index alpha, and gray+alpha.
+{
+    my @palette = map { (7 * $_ + 3) % 256 } 0 .. 11;
+    my @samples = (0, 1, 2, 3, 1, 0);
+    my $png = png_from_samples(
+        w => 3, h => 2, color_type => 3, bpp => 1,
+        samples => \@samples, filters => [ 4, 0 ],
+        palette => pack('C*', @palette), trns => pack('C*', 0, 128, 255),
+    );
+    my @expected;
+    for my $index (@samples) {
+        push @expected, @palette[$index * 3 .. $index * 3 + 2],
+            ($index < 3 ? (0, 128, 255)[$index] : 255);
+    }
+    is(decode_png($png)->to_rgba8, pack('C*', @expected),
+        'decode indexed palette with tRNS alpha');
+
+    my @gray_alpha = (5, 6, 200, 0, 90, 255, 91, 254);
+    my $ga = png_from_samples(
+        w => 4, h => 1, color_type => 4, bpp => 2,
+        samples => \@gray_alpha, filters => [ 1 ],
+    );
+    my @ga_expected;
+    for my $pixel (0 .. 3) {
+        my ($v, $a) = @gray_alpha[$pixel * 2 .. $pixel * 2 + 1];
+        push @ga_expected, $v, $v, $v, $a;
+    }
+    is(decode_png($ga)->to_rgba8, pack('C*', @ga_expected),
+        'decode gray+alpha');
+}
+
 done_testing();

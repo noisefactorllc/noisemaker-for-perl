@@ -16,6 +16,10 @@ use constant MAX_SURFACE_PIXELS => 16_777_216;
 
 sub _f32 { unpack('f', pack('f', $_[0])) }
 
+# byte -> float32 for the RGBA8 decode scale, built once with the same
+# expression the per-component conversion used.
+my @BYTE_TO_F32 = map { _f32($_ * (1.0 / 255.0)) } 0 .. 255;
+
 sub _assert_dim {
     my ($value, $name) = @_;
     die "$name must be a positive integer within the safe integer range\n"
@@ -68,7 +72,8 @@ sub from_rgba8 {
     my @b = unpack('C*', $bytes);
     die "bytes must have length $length\n" unless @b == $length;
     # Match JS: data[i] = fround(bytes[i] * (1/255)) — float64 product, then f32.
-    my @data = map { _f32($_ * (1.0 / 255.0)) } @b;
+    # Only 256 results exist, so the table holds exactly that conversion.
+    my @data = @BYTE_TO_F32[@b];
     return $class->new($width, $height, \@data);
 }
 
